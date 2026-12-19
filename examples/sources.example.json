@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "示例源配置",
+  "version": "2026.12",
+  "sources": [
+    {
+      "id": "copymanga-mirror",
+      "name": "拷贝漫画（镜像线路）",
+      "engine": "copymanga",
+      "hosts": [
+        "https://api.copy-manga.com",
+        "https://api.copy202601.com",
+        "https://api.copy2000.online"
+      ],
+      "homepage": "https://www.copy20.com",
+      "referer": "https://www.copy20.com/",
+      "note": "镜像线路"
+    },
+    {
+      "id": "copymanga-web-mirror",
+      "name": "拷贝漫画（网页版）",
+      "engine": "copymanga_web",
+      "hosts": [
+        "https://www.copy5000.com",
+        "https://copy5000.com",
+        "https://www.copy4000.com"
+      ],
+      "homepage": "https://www.copy5000.com"
+    },
+    {
+      "id": "mangadex",
+      "name": "MangaDex",
+      "engine": "mangadex",
+      "hosts": ["https://api.mangadex.org"],
+      "homepage": "https://mangadex.org",
+      "coverBase": "https://uploads.mangadex.org"
+    }
+  ]
+}

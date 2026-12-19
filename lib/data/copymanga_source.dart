@@ -1,0 +1,1088 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
+
+import '../models.dart';
+import 'comic_source.dart';
+import 'http.dart';
+import 'site/copy_directory.dart';
+import 'source_config.dart';
+import 'source_fingerprint.dart';
+
+/// 拷贝漫画（copymanga）v3 数据源。
+///
+/// 列表接口用精简头即可访问；详情 `comic2`、目录 `chapters`、页图 `chapter2`
+/// 需要官方 App 的完整安全头（COPY/3.0.6 + source:copyApp + deviceinfo/device/pseudoid +
+/// dt + referer:com.copymanga.app-3.0.6 + umstring + x-auth-timestamp +
+/// x-auth-signature(HMAC-SHA256) + authorization:Token），缺这些头会返回
+/// `results:null` 或空列表；官方对敏感接口另有频控窗口。
+///
+/// 候选节点顺序：上次成功节点 → network2 动态节点 → 静态节点池；
+/// 探活与失败降级并发进行；敏感结果（分组 / 章节 / 页图）缓存 5 分钟；
+/// 完整头被限流时发现与搜索改用精简头兜底。
+class CopymangaSource extends ComicSource {
+  CopymangaSource(this.cfg)
+    : _hosts = cfg.hosts.isEmpty ? const [defaultHost] : cfg.hosts {
+    _activeHost = _hosts.first;
+    final rnd = math.Random.secure();
+    _deviceInfo =
+        '${1000000 + rnd.nextInt(9000000)}V-${1000 + rnd.nextInt(9000)}';
+    String letter() => String.fromCharCode(65 + rnd.nextInt(26));
+    String digit() => String.fromCharCode(48 + rnd.nextInt(10));
+    _deviceId =
+        '${letter()}${letter()}${digit()}${letter()}.'
+        '${digit()}${digit()}${digit()}${digit()}${digit()}${digit()}.'
+        '${digit()}${digit()}${digit()}';
+    const chars =
+        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    _pseudoId = List.generate(
+      16,
+      (_) => chars[rnd.nextInt(chars.length)],
+    ).join();
+  }
+
+  /// 拷贝 v3 列表接口的 limit 上限（超过会被源站以 code 210 拒绝：請確認輸入值小於或等於 30）。
+  static const int _apiMaxLimit = 30;
+
+  final SourceConfig cfg;
+  late final List<String> _hosts;
+
+  late String _activeHost;
+  late final String _deviceInfo;
+  late final String _deviceId;
+  late final String _pseudoId;
+
+  String lastError = '';
+  String get lastHost => _activeHost;
+
+  @override
+  SourceConfig get config => cfg;
+
+  @override
+  String get homepage => cfg.homepage.isEmpty ? defaultHomepage : cfg.homepage;
+
+  @override
+  String get description => cfg.note.isNotEmpty
+      ? cfg.note
+      : '拷贝漫画 v3 接口 · 官方 App 完整安全头（HMAC 签名/设备信息）· ${cfg.hosts.length} 个节点并发降级';
+
+  /// Referer 优先用配置，其次主页，最后出厂值；拷贝的图片 CDN 会校验它。
+  String get _referer {
+    if (cfg.referer.isNotEmpty) return cfg.referer;
+    if (cfg.homepage.isNotEmpty) return cfg.homepage;
+    return defaultReferer;
+  }
+
+  int get _now => DateTime.now().millisecondsSinceEpoch;
+
+  /// 最近失败过的节点（host → 失败时刻），后续请求把它们排到静态池末尾。
+  final Map<String, int> _failedAt = {};
+
+  // ---------------- 敏感结果缓存 ----------------
+
+  final Map<String, _Timed<List<MapEntry<String, int>>>> _groupsCache = {};
+  final Map<String, _Timed<List<Chapter>>> _chaptersCache = {};
+  final Map<String, _Timed<List<PageImage>>> _pagesCache = {};
+
+  T? _cached<T>(Map<String, _Timed<T>> map, String key) {
+    final e = map[key];
+    if (e == null) return null;
+    if (_now - e.at > _cacheTtlMs) {
+      map.remove(key);
+      return null;
+    }
+    return e.value;
+  }
+
+  void _putCache<T>(Map<String, _Timed<T>> map, String key, T value) {
+    if (map.length > 64) map.clear();
+    map[key] = _Timed(value, _now);
+  }
+
+  // ---------------- 官方 App 请求头 ----------------
+
+  Map<String, String> _appHeaders() {
+    final ts = (_now ~/ 1000).toString();
+    final sig = Hmac(
+      sha256,
+      utf8.encode(authSecret),
+    ).convert(utf8.encode(ts)).toString();
+    final now = DateTime.now();
+    final dt =
+        '${now.year}.${now.month.toString().padLeft(2, '0')}.${now.day.toString().padLeft(2, '0')}';
+    return {
+      'User-Agent': appUa,
+      'source': 'copyApp',
+      'deviceinfo': _deviceInfo,
+      'dt': dt,
+      'platform': '3',
+      'referer': 'com.copymanga.app-$appVersion',
+      'version': appVersion,
+      'device': _deviceId,
+      'pseudoid': _pseudoId,
+      'Accept': 'application/json',
+      'region': '0',
+      'authorization': 'Token',
+      'umstring': umString,
+      'x-auth-timestamp': ts,
+      'x-auth-signature': sig,
+    };
+  }
+
+  /// 精简 App 头：完整 App 头被官方按设备/IP 限流时，列表/搜索类接口的兜底。
+  Map<String, String> _liteHeaders() => const {
+    'User-Agent': appUa,
+    'source': 'copyApp',
+    'platform': '3',
+    'version': appVersion,
+    'region': '0',
+    'Accept': 'application/json',
+  };
+
+  // ---------------- 节点候选 ----------------
+
+  Future<List<String>> _candidateHosts() async {
+    List<String> discovered = const [];
+    try {
+      discovered = await CopyDirectory.instance.apiHosts();
+    } catch (_) {
+      discovered = const [];
+    }
+    final now = _now;
+    final ordered = <String>{};
+    ordered.add(_activeHost);
+    for (final d in discovered) {
+      final v = d.trim().replaceFirst(RegExp(r'/+$'), '');
+      if (v.isNotEmpty) ordered.add(v);
+    }
+    final healthy = <String>[];
+    final stale = <String>[];
+    for (final h in _hosts) {
+      final v = h.trim().replaceFirst(RegExp(r'/+$'), '');
+      if (v.isEmpty) continue;
+      if (now - (_failedAt[v] ?? 0) > _hostCooldownMs) {
+        healthy.add(v);
+      } else {
+        stale.add(v);
+      }
+    }
+    ordered.addAll(healthy);
+    ordered.addAll(stale);
+    ordered.remove('');
+    return ordered.toList();
+  }
+
+  String _url(String base, String path, List<MapEntry<String, String>> params) {
+    final uri = Uri.parse('$base$path');
+    final qp = <String, String>{...uri.queryParameters};
+    for (final p in params) {
+      qp[p.key] = p.value;
+    }
+    qp['platform'] = '3';
+    return uri.replace(queryParameters: qp).toString();
+  }
+
+  /// 取 JSON。首选节点失败后并发赛跑其余候选，第一个成功即返回（RiskControl 立刻停）。
+  Future<Map<String, dynamic>> _get(
+    String path, {
+    List<MapEntry<String, String>> params = const [],
+    bool lite = false,
+    Duration timeout = const Duration(seconds: 7),
+  }) async {
+    final candidates = await _candidateHosts();
+    if (candidates.isEmpty) throw const SourceException('没有配置节点');
+    final first = candidates.first;
+    try {
+      return await _fetch(
+        first,
+        _url(first, path, params),
+        lite: lite,
+        timeout: timeout,
+      );
+    } on RiskControlException {
+      rethrow;
+    } on InvalidRequestException {
+      rethrow;
+    } catch (firstErr) {
+      final rest = candidates.skip(1).toList();
+      if (rest.isNotEmpty) {
+        final raced = await _raceHosts(
+          rest,
+          path,
+          params,
+          lite: lite,
+          timeout: timeout,
+        );
+        if (raced.root != null) return raced.root!;
+        final last = raced.error ?? firstErr;
+        final msg = last is SourceException
+            ? last.message
+            : describeError(last);
+        lastError = msg;
+        throw last is SourceException ? last : SourceException(msg);
+      }
+      final msg = firstErr is SourceException
+          ? firstErr.message
+          : describeError(firstErr);
+      lastError = msg;
+      throw firstErr is SourceException ? firstErr : SourceException(msg);
+    }
+  }
+
+  Future<_RaceResult> _raceHosts(
+    List<String> bases,
+    String path,
+    List<MapEntry<String, String>> params, {
+    bool lite = false,
+    required Duration timeout,
+  }) async {
+    if (bases.isEmpty) {
+      return const _RaceResult(error: SourceException('没有可用的备用节点'));
+    }
+    final completer = Completer<_RaceResult>();
+    var pending = bases.length;
+    SourceException? lastErr;
+    for (final base in bases) {
+      () async {
+        try {
+          final root = await _fetch(
+            base,
+            _url(base, path, params),
+            lite: lite,
+            timeout: timeout,
+          );
+          if (!completer.isCompleted) {
+            completer.complete(_RaceResult(host: base, root: root));
+          }
+        } on RiskControlException catch (e) {
+          lastErr = e;
+          if (!completer.isCompleted) {
+            completer.complete(_RaceResult(host: base, error: e));
+          }
+        } catch (e) {
+          lastErr = e is SourceException
+              ? e
+              : SourceException(describeError(e));
+        }
+        pending--;
+        if (pending == 0 && !completer.isCompleted) {
+          completer.complete(_RaceResult(error: lastErr));
+        }
+      }();
+    }
+    return completer.future.timeout(
+      const Duration(milliseconds: _raceBudgetMs),
+      onTimeout: () =>
+          _RaceResult(error: lastErr ?? const SourceException('节点响应超时（7 秒）')),
+    );
+  }
+
+  /// 单个请求。所有响应的第一道关是 Envelope（非 JSON / 劫持页 / code 210 / results:null）。
+  Future<Map<String, dynamic>> _fetch(
+    String base,
+    String fullUrl, {
+    bool lite = false,
+    Duration timeout = const Duration(seconds: 7),
+  }) async {
+    HttpResult r;
+    try {
+      r = await httpGet(
+        fullUrl,
+        headers: lite ? _liteHeaders() : _appHeaders(),
+        timeout: timeout,
+      );
+    } catch (e) {
+      _failedAt[base] = _now;
+      throw SourceException(describeError(e));
+    }
+    final env = SourceFingerprint.parseEnvelope(r.body);
+    if (r.status < 200 || r.status >= 300) {
+      if (!env.ok && env.riskControl) throw RiskControlException(env.reason);
+      if (!env.ok && env.paramError) throw InvalidRequestException(env.reason);
+      _failedAt[base] = _now;
+      throw SourceException('HTTP ${r.status}');
+    }
+    if (!env.ok) {
+      if (env.paramError) throw InvalidRequestException(env.reason);
+      if (!env.riskControl) _failedAt[base] = _now;
+      if (env.riskControl || env.emptyResults) {
+        throw RiskControlException(env.reason);
+      }
+      if (env.notJson) throw NotJsonException(env.reason);
+      throw SourceException(env.reason);
+    }
+    lastError = '';
+    _activeHost = base;
+    _failedAt.remove(base);
+    return env.root!;
+  }
+
+  /// 用户把网页地址填成接口节点时，能一句话说清错在哪。只在探活失败后调用。
+  Future<bool> _looksLikeSiteHome(String base) async {
+    if (base.isEmpty) return false;
+    try {
+      final r = await httpGet(
+        '${base.replaceFirst(RegExp(r'/+$'), '')}/',
+        headers: const {'User-Agent': browserUa, 'Accept': 'text/html'},
+        timeout: const Duration(seconds: 4),
+      );
+      return r.status >= 200 &&
+          r.status < 300 &&
+          SourceFingerprint.looksLikeSiteHome(r.body);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 探活：并发试候选节点，第一个从 `/api/v3/comics` 拿到非空作品列表的节点胜出。
+  @override
+  Future<ProbeResult> probe() async {
+    final t0 = _now;
+    final candidates = (await _candidateHosts()).take(_maxProbeHosts).toList();
+    if (candidates.isEmpty) return const ProbeResult(false, '没有配置节点');
+
+    final outcomes = <_ProbeOutcome>[];
+    final ctrl = StreamController<_ProbeOutcome>();
+    final done = Completer<void>();
+    var finished = 0;
+    var closed = false;
+    String winnerBase = '';
+    List<Comic>? winnerList;
+    final sub = ctrl.stream.listen((o) {
+      outcomes.add(o);
+      finished++;
+      final list = o.list;
+      if (list != null && list.isNotEmpty && winnerList == null) {
+        winnerList = list;
+        winnerBase = o.base;
+        if (!done.isCompleted) done.complete();
+      } else if (finished == candidates.length) {
+        if (!done.isCompleted) done.complete();
+      }
+    });
+
+    for (final base in candidates) {
+      () async {
+        try {
+          final root = await _fetch(
+            base,
+            _url(base, '/api/v3/comics', const [
+              MapEntry('limit', '3'),
+              MapEntry('offset', '0'),
+              MapEntry('ordering', '-popular'),
+            ]),
+            timeout: const Duration(seconds: 4),
+          );
+          final list = _comicList(root)
+              .map(_parseComic)
+              .whereType<Comic>()
+              .toList();
+          if (!closed) ctrl.add(_ProbeOutcome(base, list, null));
+        } catch (e) {
+          if (!closed) ctrl.add(_ProbeOutcome(base, null, e));
+        }
+      }();
+    }
+
+    await done.future.timeout(
+      Duration(milliseconds: _probeBudgetMs),
+      onTimeout: () {},
+    );
+    closed = true;
+    await sub.cancel();
+    await ctrl.close();
+
+    if (winnerList != null && winnerList!.isNotEmpty) {
+      return ProbeResult(
+        true,
+        '可用 · 示例《${winnerList!.first.name}》',
+        elapsedMs: _now - t0,
+        endpoint: winnerBase,
+      );
+    }
+
+    var reason =
+        '所有节点都无响应（${candidates.length} 个节点并发探测 ${_probeBudgetMs ~/ 1000} 秒）';
+    var endpoint = candidates.first;
+    var sawEmpty = false;
+    var sawNotJson = false;
+    String? riskReason;
+    for (final o in outcomes) {
+      final e = o.error;
+      if (o.list != null) {
+        if (o.list!.isNotEmpty) continue;
+        sawEmpty = true;
+        endpoint = o.base;
+        reason = '能连通但没拿到作品（可能被限频）';
+      } else if (e is RiskControlException) {
+        riskReason = e.message;
+        endpoint = o.base;
+      } else if (e is NotJsonException) {
+        sawNotJson = true;
+        endpoint = o.base;
+        reason = e.message;
+      } else if (e != null) {
+        endpoint = o.base;
+        reason = e is SourceException ? e.message : describeError(e);
+      }
+    }
+    if (riskReason != null) {
+      return ProbeResult(
+        false,
+        riskReason,
+        elapsedMs: _now - t0,
+        endpoint: endpoint,
+      );
+    }
+    if (sawNotJson &&
+        !sawEmpty &&
+        _now - t0 < _probeBudgetMs &&
+        await _looksLikeSiteHome(endpoint)) {
+      reason = '这是网页站地址，不是接口节点；接口节点形如 https://api.copy-manga.com';
+    }
+    return ProbeResult(false, reason, elapsedMs: _now - t0, endpoint: endpoint);
+  }
+
+  @override
+  Map<String, String>? imageHeaders(String url) {
+    if (url.trim().isEmpty) return null;
+    final u = url.toLowerCase();
+    final onOwnHost = _hosts.any((h) {
+      final host = SourceConfig.hostOf(h).toLowerCase();
+      return host.isNotEmpty && u.contains('://$host');
+    });
+    final onCdn = _cdnMarkers.any(u.contains);
+    if (!onOwnHost && !onCdn) return null;
+    return {'User-Agent': browserUa, 'Referer': _referer};
+  }
+
+  // ---------------- 解析 ----------------
+
+  static String _str(Object? v) {
+    if (v is String) return v;
+    if (v is num || v is bool) return '$v';
+    return '';
+  }
+
+  static int _int(Object? v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? 0;
+    return 0;
+  }
+
+  /// [_get] / [_fetch] 返回的已经是响应里的 `results` 对象（见 SourceFingerprint.parseEnvelope），
+  /// 所以这里直接读 `list`，不要再取一层 `results`。
+  List<Map<String, dynamic>> _comicList(Map<String, dynamic> results) {
+    final list = results['list'];
+    if (list is! List) return const [];
+    return list
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  /// 作者名与源内作者标识（path_word）一一对应，详情页点作者名可精确搜索全部作品。
+  static ({String name, List<String> keys}) _authorInfoOf(
+    Map<String, dynamic> o,
+  ) {
+    final raw = o['author'];
+    final names = <String>[];
+    final keys = <String>[];
+    if (raw is List) {
+      for (final a in raw) {
+        if (a is! Map) continue;
+        final n = _str(a['name']).trim();
+        if (n.isEmpty || names.contains(n)) continue;
+        names.add(n);
+        keys.add(_str(a['path_word']).trim());
+      }
+    }
+    if (names.isNotEmpty) return (name: names.join(' / '), keys: keys);
+    return (name: _str(o['author_alias']), keys: const []);
+  }
+
+  static List<String> _tagsOf(Map<String, dynamic> o) {
+    final raw = o['theme'];
+    if (raw is! List) return const [];
+    final out = <String>[];
+    for (final t in raw) {
+      if (t is! Map) continue;
+      final n = _str(t['name']);
+      if (n.isNotEmpty) out.add(n);
+      if (out.length >= 6) break;
+    }
+    return out;
+  }
+
+  static Comic? _parseComic(Map<String, dynamic> o) {
+    final pw = _str(o['path_word']);
+    if (pw.isEmpty) return null;
+    final name = _str(o['name']);
+    if (name.isEmpty) return null;
+    final author = _authorInfoOf(o);
+    return Comic(
+      pw: pw,
+      name: name,
+      cover: _str(o['cover']),
+      author: author.name,
+      authorKeys: author.keys,
+      popular: _int(o['popular']),
+      brief: _str(o['brief']).replaceAll('\n', ' ').trim(),
+      status: '',
+      tags: _tagsOf(o),
+    );
+  }
+
+  Chapter? _parseChapter(Map<String, dynamic> o) {
+    final uuid = _str(o['uuid']);
+    if (uuid.isEmpty) return null;
+    var name = _str(o['name']);
+    if (name.isEmpty) name = '未命名';
+    return Chapter(cid: uuid, name: name, number: _str(o['index']), lang: 'zh');
+  }
+
+  // ---------------- 能力实现 ----------------
+
+  @override
+  Future<List<Comic>> discover(int offset, int limit, bool onlyChinese) async {
+    final params = [
+      MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
+      MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
+      const MapEntry('ordering', '-popular'),
+    ];
+    final first = _comicList(await _get('/api/v3/comics', params: params))
+        .map(_parseComic)
+        .whereType<Comic>()
+        .toList();
+    if (first.isNotEmpty) return first;
+    try {
+      final lite = await _get('/api/v3/comics', params: params, lite: true);
+      return _comicList(lite).map(_parseComic).whereType<Comic>().toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<List<Comic>> search(
+    String query,
+    int offset,
+    int limit, {
+    SearchType type = SearchType.title,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    final params = [
+      MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
+      MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
+      MapEntry('q', q),
+      MapEntry('q_type', type == SearchType.author ? 'author' : ''),
+    ];
+    // 按作者名搜索时接口会连带返回名字相近的其它作者，只保留作者名命中的作品。
+    List<Comic> keepAuthor(List<Comic> list) {
+      if (type != SearchType.author) return list;
+      final ql = q.toLowerCase();
+      return list.where((c) => c.author.toLowerCase().contains(ql)).toList();
+    }
+
+    final rawFirst = _comicList(
+      await _get('/api/v3/search/comic', params: params),
+    );
+    if (rawFirst.isNotEmpty) {
+      return keepAuthor(rawFirst.map(_parseComic).whereType<Comic>().toList());
+    }
+    try {
+      final lite = await _get(
+        '/api/v3/search/comic',
+        params: params,
+        lite: true,
+      );
+      return keepAuthor(
+        _comicList(lite).map(_parseComic).whereType<Comic>().toList(),
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 按作者精确搜索：有 path_word 时走 `/api/v3/comics?author=` 作者索引，
+  /// 否则（没有作者标识的旧数据）退化为 `q_type=author` 搜索。
+  @override
+  Future<List<Comic>> searchAuthor(
+    String author,
+    int offset,
+    int limit, {
+    String authorKey = '',
+  }) async {
+    final key = authorKey.trim();
+    if (key.isEmpty) {
+      return search(author, offset, limit, type: SearchType.author);
+    }
+    final params = [
+      MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
+      MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
+      const MapEntry('ordering', '-popular'),
+      MapEntry('author', key),
+    ];
+    final first = _comicList(await _get('/api/v3/comics', params: params))
+        .map(_parseComic)
+        .whereType<Comic>()
+        .toList();
+    if (first.isNotEmpty) return first;
+    try {
+      final lite = await _get('/api/v3/comics', params: params, lite: true);
+      return _comicList(lite).map(_parseComic).whereType<Comic>().toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  List<RankBoard> get rankBoards => const [
+    RankBoard.maleDay,
+    RankBoard.maleWeek,
+    RankBoard.maleMonth,
+    RankBoard.maleTotal,
+    RankBoard.femaleDay,
+    RankBoard.femaleWeek,
+    RankBoard.femaleMonth,
+    RankBoard.femaleTotal,
+  ];
+
+  @override
+  Future<List<RankItem>> ranking(RankBoard board, int limit) async {
+    final dateType = switch (board.period) {
+      RankPeriod.day => 'day',
+      RankPeriod.week => 'week',
+      RankPeriod.month => 'month',
+      RankPeriod.total => 'total',
+      _ => 'day',
+    };
+    final audience = board.audience?.name ?? 'male';
+    // 源站校验 limit ≤ 30，想要更多条目按 offset 分页拉取。
+    final want = limit.clamp(1, 60);
+    final out = <RankItem>[];
+    var offset = 0;
+    while (out.length < want) {
+      final pageSize = math.min(_apiMaxLimit, want - out.length);
+      final root = await _get(
+        '/api/v3/ranks',
+        params: [
+          MapEntry('limit', '$pageSize'),
+          MapEntry('offset', '$offset'),
+          MapEntry('date_type', dateType),
+          MapEntry('audience_type', audience),
+        ],
+      );
+      final page = parseRankItems(root);
+      if (page.isEmpty) break;
+      out.addAll(page);
+      if (page.length < pageSize) break;
+      offset += page.length;
+    }
+    return out;
+  }
+
+  /// 解析 `/api/v3/ranks` 的 results.list：名次 / 上期名次 / 升降 / 周期热度 + 漫画。
+  static List<RankItem> parseRankItems(Map<String, dynamic> root) {
+    final list = root['list'];
+    if (list is! List) return const [];
+    final out = <RankItem>[];
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final nested = item['comic'];
+      final data = nested is Map ? Map<String, dynamic>.from(nested) : item;
+      final comic = _parseComic(data);
+      if (comic == null) continue;
+      out.add(
+        RankItem(
+          comic: comic,
+          sort: _int(item['sort']),
+          sortLast: _int(item['sort_last']),
+          riseSort: _int(item['rise_sort']),
+          riseNum: _int(item['rise_num']),
+          popular: _int(item['popular']),
+        ),
+      );
+    }
+    return out;
+  }
+
+  List<Comic> _parseEntryList(Map<String, dynamic> root) {
+    final list = root['list'];
+    if (list is! List) return const [];
+    final out = <Comic>[];
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final nested = item['comic'];
+      final data = nested is Map ? Map<String, dynamic>.from(nested) : item;
+      final comic = _parseComic(data);
+      if (comic != null) out.add(comic);
+    }
+    return out;
+  }
+
+  FilterCatalog? _catalog;
+  int _catalogAt = 0;
+
+  @override
+  Future<FilterCatalog> filterCatalog() async {
+    final cached = _catalog;
+    if (cached != null && _now - _catalogAt < _cacheTtlMs) return cached;
+    // 1) h5 筛选接口：分类（top）+ 排序（ordering）+ 少量热门题材。
+    Map<String, dynamic> root = const {};
+    try {
+      root = await _get(
+        '/api/v3/h5/filter/comic/tags',
+        params: const [MapEntry('format', 'json'), MapEntry('type', '1')],
+      );
+    } catch (_) {
+      root = const {};
+    }
+    // 2) 全量题材接口：一次拿齐 72 个题材（含冷门），保证筛选标签齐全。
+    List<FilterOption> allThemes = const [];
+    try {
+      final themeRoot = await _get(
+        '/api/v3/theme/comic/count',
+        params: const [MapEntry('limit', '500'), MapEntry('offset', '0')],
+      );
+      allThemes = parseThemeOptions(themeRoot);
+    } catch (_) {
+      allThemes = const [];
+    }
+    if (root.isEmpty && allThemes.isEmpty) {
+      throw const SourceException('筛选目录加载失败，请稍后重试');
+    }
+    final catalog = parseFilterCatalog(root, allThemes: allThemes);
+    _catalog = catalog;
+    _catalogAt = _now;
+    return catalog;
+  }
+
+  /// 解析 `/api/v3/theme/comic/count` 的 results.list：全部题材（name / path_word）。
+  /// 入参兼容两种形态：已解包的结果对象（`{list, total, ...}`）或完整响应（`{results: {...}}`）。
+  static List<FilterOption> parseThemeOptions(Map<String, dynamic> root) {
+    final results = root['results'];
+    final container = results is Map ? results : root;
+    final list = container['list'];
+    if (list is! List) return const [];
+    final out = <FilterOption>[];
+    final seen = <String>{};
+    for (final e in list) {
+      if (e is! Map) continue;
+      final label = _str(e['name']).trim();
+      final value = _str(e['path_word']).trim();
+      if (label.isEmpty || value.isEmpty) continue;
+      if (!seen.add(value)) continue;
+      out.add(FilterOption(label: label, value: value));
+    }
+    return out;
+  }
+
+  /// 解析 `/api/v3/h5/filter/comic/tags` 的 results：theme / top / ordering 三组。
+  /// [allThemes] 非空时用全量题材替换 h5 的热门题材（并补齐遗漏项）。
+  static FilterCatalog parseFilterCatalog(
+    Map<String, dynamic> root, {
+    List<FilterOption> allThemes = const [],
+  }) {
+    List<FilterOption> optionsOf(Object? raw) {
+      if (raw is! List) return const [];
+      final out = <FilterOption>[];
+      for (final e in raw) {
+        if (e is! Map) continue;
+        final label = _str(e['name']).trim();
+        final value = _str(e['path_word']).trim();
+        if (label.isEmpty || value.isEmpty) continue;
+        out.add(FilterOption(label: label, value: value));
+      }
+      return out;
+    }
+
+    final h5Themes = optionsOf(root['theme']);
+    final themes = allThemes.isEmpty
+        ? h5Themes
+        : <FilterOption>[
+            ...allThemes,
+            for (final t in h5Themes)
+              if (!allThemes.any((e) => e.value == t.value)) t,
+          ];
+    final tops = optionsOf(root['top']);
+    final orderings = optionsOf(root['ordering']);
+    final groups = <FilterGroup>[
+      if (themes.isNotEmpty)
+        FilterGroup(key: 'theme', label: '题材', options: themes),
+      if (tops.isNotEmpty) FilterGroup(key: 'top', label: '分类', options: tops),
+      if (orderings.isNotEmpty)
+        FilterGroup(
+          key: 'ordering',
+          label: '排序',
+          options: orderings,
+          allowEmpty: false,
+        ),
+    ];
+    final defaultOrdering = orderings.any((o) => o.value == 'popular')
+        ? 'popular'
+        : (orderings.isNotEmpty ? orderings.first.value : '');
+    return FilterCatalog(
+      groups: groups,
+      defaults: {if (defaultOrdering.isNotEmpty) 'ordering': defaultOrdering},
+    );
+  }
+
+  @override
+  Future<List<Comic>> recommend(int offset, int limit) async {
+    try {
+      final root = await _get(
+        '/api/v3/recs',
+        params: [
+          const MapEntry('format', 'json'),
+          MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
+          MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
+          const MapEntry('pos', '3200102'),
+        ],
+      );
+      final list = _parseEntryList(root);
+      if (list.isNotEmpty) return list;
+    } catch (_) {
+      // 推荐接口不可用就回退到发现列表
+    }
+    return discover(offset, limit, true);
+  }
+
+  @override
+  Future<List<Comic>> browse(
+    Map<String, String> filter,
+    int offset,
+    int limit,
+  ) async {
+    final orderingRaw = (filter['ordering'] ?? '').trim();
+    final ordering = orderingRaw.isEmpty
+        ? '-popular'
+        : (orderingRaw.startsWith('-') ? orderingRaw : '-$orderingRaw');
+    final theme = (filter['theme'] ?? '').trim();
+    final top = (filter['top'] ?? '').trim();
+    final params = <MapEntry<String, String>>[
+      MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
+      MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
+      MapEntry('ordering', ordering),
+      if (theme.isNotEmpty) MapEntry('theme', theme),
+      if (top.isNotEmpty) MapEntry('top', top),
+    ];
+    final first = _comicList(await _get('/api/v3/comics', params: params))
+        .map(_parseComic)
+        .whereType<Comic>()
+        .toList();
+    if (first.isNotEmpty) return first;
+    try {
+      final lite = await _get('/api/v3/comics', params: params, lite: true);
+      return _comicList(lite).map(_parseComic).whereType<Comic>().toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<MapEntry<String, int>>> _fetchGroups(String pw) async {
+    final hit = _cached(_groupsCache, pw);
+    if (hit != null) return hit;
+    final root = await _get(
+      '/api/v3/comic2/$pw',
+      params: const [
+        MapEntry('in_mainland', 'true'),
+        MapEntry('request_id', ''),
+      ],
+    );
+    final res = root;
+    final comicRaw = res['comic'];
+    if (comicRaw is! Map) {
+      throw const RiskControlException(
+        '详情接口没有返回作品（官方接口限流/返回空数据，或该作品已下架）——等几分钟或换网络再试',
+      );
+    }
+    final comic = Map<String, dynamic>.from(comicRaw);
+    final groupsRaw = res['groups'] is Map
+        ? res['groups'] as Map
+        : (comic['groups'] is Map ? comic['groups'] as Map : null);
+    if (groupsRaw == null) return const [];
+    final out = <MapEntry<String, int>>[];
+    groupsRaw.forEach((key, v) {
+      if (v is! Map) return;
+      final path = _str(v['path_word']).isEmpty ? '$key' : _str(v['path_word']);
+      out.add(MapEntry(path, _int(v['count'])));
+    });
+    out.sort((a, b) => b.value.compareTo(a.value));
+    if (out.isNotEmpty) _putCache(_groupsCache, pw, out);
+    return out;
+  }
+
+  @override
+  Future<ChapterList> chapters(Comic comic) async {
+    // 1) 详情拿分组（连载 / 单行本 / 其他），默认优先 default
+    final groups = await _fetchGroups(comic.pw);
+    var group = 'default';
+    if (groups.isNotEmpty) {
+      group = groups.any((g) => g.key == 'default')
+          ? 'default'
+          : groups.first.key;
+    }
+
+    // 2) 拉目录（按 total 翻页，避免长作品只拿到前 100 话）；结果缓存 5 分钟
+    final cacheKey = '${comic.pw}|$group';
+    final cachedList = _cached(_chaptersCache, cacheKey);
+    List<Chapter> all;
+    if (cachedList != null) {
+      all = cachedList;
+    } else {
+      final acc = <Chapter>[];
+      var offset = 0;
+      const pageSize = 100;
+      var total = 0x7fffffff;
+      var guard = 0;
+      while (offset < total && guard < 40) {
+        guard++;
+        final root = await _get(
+          '/api/v3/comic/${comic.pw}/group/$group/chapters',
+          params: [
+            const MapEntry('limit', '$pageSize'),
+            MapEntry('offset', '$offset'),
+            const MapEntry('in_mainland', 'true'),
+            const MapEntry('request_id', ''),
+          ],
+        );
+        final res = root;
+        total = _int(res['total']);
+        final rawList = res['list'];
+        final page = rawList is List
+            ? rawList
+                  .whereType<Map>()
+                  .map((e) => _parseChapter(Map<String, dynamic>.from(e)))
+                  .whereType<Chapter>()
+                  .toList()
+            : <Chapter>[];
+        if (page.isEmpty) break;
+        acc.addAll(page);
+        offset += pageSize;
+      }
+      if (acc.isEmpty) {
+        throw const RiskControlException(
+          '目录接口没有返回章节（官方接口限流/返回空数据，或该作品已下架）——等几分钟或换网络再试',
+        );
+      }
+      _putCache(_chaptersCache, cacheKey, acc);
+      all = acc;
+    }
+
+    final note = StringBuffer();
+    if (groups.length > 1) note.write('共有 ${groups.length} 个分组，已取「$group」。');
+    if (all.length <= 3) note.write(' 章节很少，可能是新作或下架中。');
+    return ChapterList(items: all, note: note.toString().trim(), lang: 'zh');
+  }
+
+  @override
+  Future<List<PageImage>> pages(Comic comic, Chapter chapter) async {
+    final key = '${comic.pw}|${chapter.cid}';
+    final hit = _cached(_pagesCache, key);
+    if (hit != null) return hit;
+    final root = await _get(
+      '/api/v3/comic/${comic.pw}/chapter2/${chapter.cid}',
+      params: const [
+        MapEntry('in_mainland', 'true'),
+        MapEntry('request_id', ''),
+      ],
+    );
+    final res = root;
+    final chRaw = res['chapter'];
+    if (chRaw is! Map) {
+      throw const RiskControlException(
+        '页图接口没有返回这一话（官方接口限流/返回空数据，或章节已下架）——等几分钟或换网络再试',
+      );
+    }
+    final ch = Map<String, dynamic>.from(chRaw);
+    final urls = ch['contents'] is List
+        ? (ch['contents'] as List)
+              .whereType<Map>()
+              .map((e) => _str(e['url']))
+              .toList()
+        : <String>[];
+    final words = ch['words'] is List
+        ? (ch['words'] as List).map(_int).toList()
+        : <int>[];
+    var ordered = words.isNotEmpty ? orderPageUrls(urls, words) : urls;
+    if (ordered.isEmpty) ordered = urls;
+    if (ordered.isEmpty) {
+      throw const RiskControlException(
+        '页图接口返回的页图列表为空（官方接口限流或章节数据异常）——等几分钟或换网络再试',
+      );
+    }
+    final pages = [
+      for (var i = 0; i < ordered.length; i++)
+        PageImage(index: i, url: ordered[i]),
+    ];
+    _putCache(_pagesCache, key, pages);
+    return pages;
+  }
+
+  static const String browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36';
+  static const String appUa = 'COPY/3.0.6';
+  static const String appVersion = '3.0.6';
+  static const String umString = 'b4c89ca4104ea9a97750314d791520ac';
+
+  /// x-auth-signature 的 HMAC-SHA256 密钥（Base64 解码后为 32 字节 ASCII）。
+  static const String authSecret = '3af08590311032efe0660550a0563a53';
+  static const String defaultReferer = 'https://www.copy20.com/';
+  static const String defaultHomepage = 'https://www.copy20.com';
+  static const String defaultHost = 'https://api.copy-manga.com';
+
+  static const int _maxProbeHosts = 6;
+  static const int _probeBudgetMs = 7000;
+  static const int _raceBudgetMs = 7000;
+  static const int _hostCooldownMs = 120000;
+  static const int _cacheTtlMs = 300000;
+
+  static const List<String> _cdnMarkers = [
+    'mangafunb',
+    'xsskc',
+    'mangacopy',
+    '2026copy',
+    'copy-manga',
+    'copy20',
+    'copymanga',
+  ];
+
+  /// 页序修复：contents 被打乱，words[i] 是第 i 张图的正确位置。
+  /// contents.zip(words) 配对后按 word 排序取 url。
+  static List<String> orderPageUrls(List<String> contents, List<int> words) {
+    final n = math.min(contents.length, words.length);
+    final pairs = [for (var i = 0; i < n; i++) MapEntry(words[i], contents[i])];
+    pairs.sort((a, b) => a.key.compareTo(b.key));
+    return pairs.map((e) => e.value).toList();
+  }
+}
+
+class _Timed<T> {
+  final T value;
+  final int at;
+
+  const _Timed(this.value, this.at);
+}
+
+class _RaceResult {
+  final String host;
+  final Map<String, dynamic>? root;
+  final Object? error;
+
+  const _RaceResult({this.host = '', this.root, this.error});
+}
+
+class _ProbeOutcome {
+  final String base;
+  final List<Comic>? list;
+  final Object? error;
+
+  const _ProbeOutcome(this.base, this.list, this.error);
+}

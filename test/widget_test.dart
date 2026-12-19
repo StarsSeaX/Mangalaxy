@@ -1,0 +1,232 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:mangaku/app_info.dart';
+import 'package:mangaku/data/local_store.dart';
+import 'package:mangaku/data/source_registry.dart';
+import 'package:mangaku/data/storage.dart';
+import 'package:mangaku/models.dart';
+import 'package:mangaku/ui/me_page.dart';
+import 'package:mangaku/ui/shelf_3d.dart';
+import 'package:mangaku/ui/shelf_page.dart';
+import 'package:mangaku/ui/theme.dart';
+
+void main() {
+  setUp(() {
+    SourceRegistry.instance.resetForTest();
+    SourceRegistry.instance.init(MemoryKeyValueStore());
+  });
+
+  tearDown(() {
+    SourceRegistry.instance.resetForTest();
+  });
+
+  testWidgets('「我的」页展示当前数据源、主题配色与浏览历史入口', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = LocalStore(MemoryKeyValueStore());
+    expect(store.dark, isTrue);
+    expect(store.themeId, 'dark');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: MePage(store: store)),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('我的'), findsOneWidget);
+    expect(find.text('数据源'), findsOneWidget);
+    expect(find.text('当前：拷贝漫画'), findsOneWidget);
+    // 旧开关已移到阅读页中心设置面板
+    expect(find.text('深色主题'), findsNothing);
+    expect(find.text('右→左阅读'), findsNothing);
+    expect(find.text('主题配色'), findsOneWidget);
+    expect(find.text('浏览历史'), findsOneWidget);
+    expect(find.text('还没有浏览记录'), findsOneWidget);
+    expect(find.text('GitHub 仓库'), findsOneWidget);
+    expect(find.text('检查新版本'), findsOneWidget);
+    expect(find.text('版本 $appVersion'), findsOneWidget);
+
+    // 主题配色面板提供多套配色，点击立即生效并保存
+    await tester.tap(find.text('主题配色'));
+    await tester.pumpAndSettle();
+    expect(find.text('纯白'), findsOneWidget);
+    expect(find.text('豆沙绿'), findsOneWidget);
+    expect(find.text('纯黑'), findsOneWidget);
+    await tester.tap(find.text('纯白'));
+    await tester.pumpAndSettle();
+    expect(store.themeId, 'pureWhite');
+    expect(store.dark, isFalse);
+    expect(find.text('纯白'), findsOneWidget);
+  });
+
+  testWidgets('书架空态与收藏后展示', (tester) async {
+    final store = LocalStore(MemoryKeyValueStore());
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('书架还是空的'), findsOneWidget);
+
+    store.toggleShelf(const Comic(pw: 'abc', name: '测试漫画', author: '作者甲'));
+    store.saveProgress('abc', cid: 'c1', chapterName: '第1话', page: 2);
+    await tester.pump();
+    expect(find.text('测试漫画'), findsOneWidget);
+    expect(find.textContaining('读到 第1话'), findsOneWidget);
+
+    store.removeFromShelf('abc');
+    await tester.pump();
+    expect(find.textContaining('书架还是空的'), findsOneWidget);
+  });
+
+  testWidgets('3D 书架：计数、最近阅读排序、上下本、筛选与三种视图切换', (tester) async {
+    final store = LocalStore(MemoryKeyValueStore());
+    store.toggleShelf(
+      const Comic(pw: 'b', name: '甲漫画', author: '作者A', status: '连载中'),
+    );
+    store.toggleShelf(
+      const Comic(pw: 'a', name: '乙漫画', author: '作者B', status: '已完结'),
+    );
+    // 书架顺序：乙 (#001) 在前、甲 (#002) 在后；给乙保存阅读进度
+    store.saveProgress('a', cid: 'c2', chapterName: '第2话', page: 1);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('我的书架 (2)'), findsOneWidget);
+    expect(find.text('01 / 02'), findsOneWidget);
+    expect(find.text('乙漫画'), findsOneWidget);
+    expect(find.textContaining('读到 第2话'), findsOneWidget);
+
+    // 下一本
+    await tester.tap(find.byKey(const ValueKey('shelf-next')));
+    await tester.pumpAndSettle();
+    expect(find.text('02 / 02'), findsOneWidget);
+    expect(find.text('甲漫画'), findsOneWidget);
+
+    // 上一本
+    await tester.tap(find.byKey(const ValueKey('shelf-prev')));
+    await tester.pumpAndSettle();
+    expect(find.text('01 / 02'), findsOneWidget);
+    expect(find.text('乙漫画'), findsOneWidget);
+
+    // 筛选「已完结」只剩乙
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-completed')));
+    await tester.pumpAndSettle();
+    expect(find.text('01 / 01'), findsOneWidget);
+    expect(find.text('甲漫画'), findsNothing);
+
+    // 筛选「在读」保留有进度的乙
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-reading')));
+    await tester.pumpAndSettle();
+    expect(find.text('01 / 01'), findsOneWidget);
+
+    // 筛选「连载中」只剩甲
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-ongoing')));
+    await tester.pumpAndSettle();
+    expect(find.text('甲漫画'), findsOneWidget);
+    expect(find.text('乙漫画'), findsNothing);
+
+    // 回到全部
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-all')));
+    await tester.pumpAndSettle();
+    expect(find.text('01 / 02'), findsOneWidget);
+
+    // 切到网格视图
+    await tester.tap(find.byKey(const ValueKey('shelf-view-grid')));
+    await tester.pumpAndSettle();
+    expect(store.shelfView, 'grid');
+    expect(find.text('甲漫画'), findsOneWidget);
+    expect(find.text('乙漫画'), findsOneWidget);
+    expect(find.text('01 / 02'), findsNothing);
+
+    // 切到列表视图
+    await tester.tap(find.byKey(const ValueKey('shelf-view-list')));
+    await tester.pumpAndSettle();
+    expect(find.text('#001 · 乙漫画'), findsOneWidget);
+    expect(find.text('#002 · 甲漫画'), findsOneWidget);
+
+    // 切回 3D 书架
+    await tester.tap(find.byKey(const ValueKey('shelf-view-shelf')));
+    await tester.pumpAndSettle();
+    expect(store.shelfView, 'shelf');
+    expect(find.text('01 / 02'), findsOneWidget);
+  });
+
+  testWidgets('3D 书架：最近在读前 8 本绿色并提到最前，其余久未读保持黑色', (tester) async {
+    final kv = MemoryKeyValueStore();
+    // 11 本都有进度：最近阅读时间越靠后越大；p0 最久（排第 11），p10 最近
+    final progress = <String, Object>{};
+    for (var i = 0; i < 11; i++) {
+      progress['p$i'] = {
+        'cid': 'c$i',
+        'page': 0,
+        'chapterName': '第$i话',
+        'at': 1000 + i,
+      };
+    }
+    kv.setString('progress', jsonEncode(progress));
+    final store = LocalStore(kv);
+    // toggleShelf 头插：倒序加入让书架顺序为 p0, p1, ..., p10
+    for (var i = 10; i >= 0; i--) {
+      store.toggleShelf(
+        Comic(pw: 'p$i', name: '漫画$i', author: '作者$i', status: '连载中'),
+      );
+    }
+    // 用「书架顺序」排序验证：绿色书仍会被提到最前（build3dShelfEntries）
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('shelf-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入书架顺序'));
+    await tester.pumpAndSettle();
+
+    final stage = tester.widget<Shelf3dStage>(find.byType(Shelf3dStage));
+    // 最近在读 = p10..p3（8 本），按最近阅读时间倒序在最前；其余 p0,p1,p2 保持原顺序在后
+    expect(
+      stage.items
+          .where((b) => b.isContinueReading)
+          .map((b) => b.comic.pw)
+          .toList(),
+      ['p10', 'p9', 'p8', 'p7', 'p6', 'p5', 'p4', 'p3'],
+    );
+    expect(stage.items.map((b) => b.comic.pw).toList(), [
+      'p10',
+      'p9',
+      'p8',
+      'p7',
+      'p6',
+      'p5',
+      'p4',
+      'p3',
+      'p0',
+      'p1',
+      'p2',
+    ]);
+    // 原始书架序号不变（绿色只改颜色和排序，不重编号）
+    expect(stage.items.first.orderNumber, 11);
+    expect(stage.items[3].orderNumber, 8);
+    expect(stage.items.last.orderNumber, 3);
+    expect(find.text('最近在读'), findsOneWidget);
+  });
+}

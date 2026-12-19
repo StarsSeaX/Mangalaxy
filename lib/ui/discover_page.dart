@@ -1,0 +1,689 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../data/comic_source.dart';
+import '../data/local_store.dart';
+import '../data/source_registry.dart';
+import '../models.dart';
+import 'detail_page.dart';
+import 'widgets.dart';
+
+class DiscoverPage extends StatefulWidget {
+  final LocalStore store;
+
+  const DiscoverPage({super.key, required this.store});
+
+  @override
+  State<DiscoverPage> createState() => _DiscoverPageState();
+}
+
+class _DiscoverPageState extends State<DiscoverPage> {
+  final SourceRegistry _reg = SourceRegistry.instance;
+  final TextEditingController _queryCtrl = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+
+  String _submitted = '';
+  bool _onlyChinese = true;
+  SearchType _searchType = SearchType.title;
+
+  /// 搜索历史默认折叠，点「展开」才显示全部历史词。
+  bool _historyExpanded = false;
+  final List<Comic> _items = [];
+  bool _loading = false;
+  bool _loadingMore = false;
+  bool _end = false;
+  String _error = '';
+  int _offset = 0;
+  int _reqId = 0;
+
+  // 推荐
+  final List<Comic> _recs = [];
+  bool _recLoading = false;
+  int _recOffset = 0;
+  int _recReq = 0;
+
+  // 标签筛选
+  FilterCatalog _catalog = const FilterCatalog();
+  final Map<String, String> _filter = {};
+  int _catalogReq = 0;
+
+  /// 已展开全部分组（默认每个分组只显示前 [_collapsedFilterCount] 个标签）。
+  final Set<String> _expandedGroups = {};
+  static const int _collapsedFilterCount = 8;
+
+  static const int _pageSize = 24;
+  static const int _recPageSize = 12;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    _load(reset: true);
+    _loadCatalog();
+    _loadRecommend();
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    _queryCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.maxScrollExtent - pos.pixels <= 500) {
+      _load(reset: false);
+    }
+  }
+
+  bool get _hasActiveFilter {
+    for (final e in _filter.entries) {
+      if (e.value.isEmpty) continue;
+      if (_catalog.defaults[e.key] != e.value) return true;
+    }
+    return false;
+  }
+
+  Map<String, String> get _activeFilterMap =>
+      Map<String, String>.from(_filter)..removeWhere((_, v) => v.isEmpty);
+
+  Future<void> _loadCatalog() async {
+    final req = ++_catalogReq;
+    try {
+      final catalog = await _reg.active().filterCatalog();
+      if (!mounted || req != _catalogReq) return;
+      setState(() {
+        _catalog = catalog;
+        _filter
+          ..clear()
+          ..addAll(catalog.defaults);
+      });
+    } catch (_) {
+      if (!mounted || req != _catalogReq) return;
+      setState(() {
+        _catalog = const FilterCatalog();
+        _filter.clear();
+      });
+    }
+  }
+
+  Future<void> _loadRecommend({bool next = false}) async {
+    if (_recLoading) return;
+    final req = ++_recReq;
+    setState(() => _recLoading = true);
+    final offset = next ? _recOffset + _recPageSize : 0;
+    try {
+      var list = await _reg.active().recommend(offset, _recPageSize);
+      if (next && list.isEmpty && offset > 0) {
+        // 翻到底后从头再来一批
+        list = await _reg.active().recommend(0, _recPageSize);
+        if (mounted && req == _recReq) _recOffset = 0;
+      } else if (mounted && req == _recReq) {
+        _recOffset = offset;
+      }
+      if (!mounted || req != _recReq) return;
+      setState(() {
+        _recs
+          ..clear()
+          ..addAll(list);
+        _recLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || req != _recReq) return;
+      setState(() => _recLoading = false);
+    }
+  }
+
+  Future<void> _load({required bool reset}) async {
+    if (!reset && (_loading || _loadingMore || _end)) return;
+    final req = ++_reqId;
+    if (reset) {
+      setState(() {
+        _items.clear();
+        _offset = 0;
+        _end = false;
+        _error = '';
+        _loading = true;
+        _loadingMore = false;
+      });
+    } else {
+      setState(() => _loadingMore = true);
+    }
+    final src = _reg.active();
+    try {
+      final List<Comic> list;
+      if (_submitted.isNotEmpty) {
+        list = await src.search(_submitted, _offset, _pageSize, type: _searchType);
+      } else if (_hasActiveFilter) {
+        list = await src.browse(_activeFilterMap, _offset, _pageSize);
+      } else {
+        list = await src.discover(_offset, _pageSize, _onlyChinese);
+      }
+      if (!mounted || req != _reqId) return;
+      setState(() {
+        _items.addAll(list);
+        _offset += list.length;
+        if (list.length < _pageSize) _end = true;
+        _loading = false;
+        _loadingMore = false;
+        _error = '';
+      });
+    } catch (e) {
+      if (!mounted || req != _reqId) return;
+      setState(() {
+        _error = e is SourceException ? e.message : '$e';
+        _loading = false;
+        _loadingMore = false;
+      });
+    }
+  }
+
+  void _submit(String value) {
+    final q = value.trim();
+    if (q.isNotEmpty) widget.store.addSearchHistory(q);
+    setState(() => _submitted = q);
+    _load(reset: true);
+  }
+
+  void _applyHistory(String q) {
+    _queryCtrl.text = q;
+    _queryCtrl.selection = TextSelection.collapsed(offset: q.length);
+    FocusScope.of(context).unfocus();
+    _submit(q);
+  }
+
+  void _clearSearch() {
+    _queryCtrl.clear();
+    setState(() => _submitted = '');
+    _load(reset: true);
+  }
+
+  /// 切换「作品名 / 作者名」搜索；已经有搜索词时立刻按新模式重搜。
+  void _setSearchType(SearchType type) {
+    if (_searchType == type) return;
+    setState(() => _searchType = type);
+    if (_submitted.isNotEmpty) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _load(reset: true);
+    }
+  }
+
+  void _selectFilter(String key, String value) {
+    setState(() {
+      if (value.isEmpty) {
+        _filter.remove(key);
+      } else {
+        _filter[key] = value;
+        // 选中的标签若藏在折叠区里，自动展开该分组，保证能看到当前选中项
+        for (final group in _catalog.groups) {
+          if (group.key != key) continue;
+          final idx = group.options.indexWhere((o) => o.value == value);
+          if (idx >= _collapsedFilterCount) _expandedGroups.add(key);
+          break;
+        }
+      }
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _load(reset: true);
+  }
+
+  void _resetFilters() {
+    setState(() {
+      _filter
+        ..clear()
+        ..addAll(_catalog.defaults);
+    });
+    _load(reset: true);
+  }
+
+  void _switchLanguage(bool onlyChinese) {
+    if (_onlyChinese == onlyChinese) return;
+    setState(() => _onlyChinese = onlyChinese);
+    _load(reset: true);
+  }
+
+  void _openComic(Comic comic) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => DetailPage(comic: comic, store: widget.store)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final showRec = _submitted.isEmpty && !_hasActiveFilter;
+    final hasFilters = !_catalog.isEmpty;
+    return RefreshIndicator(
+      onRefresh: () async {
+        await _load(reset: true);
+        if (showRec) _loadRecommend();
+      },
+      child: CustomScrollView(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('发现', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _queryCtrl,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: _submit,
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: _searchType == SearchType.author ? '搜索作者名' : '搜索漫画标题',
+                      isDense: true,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Text('搜索', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                      const SizedBox(width: 6),
+                      for (final t in SearchType.values) ...[
+                        ChoiceChip(
+                          key: ValueKey('search-type-${t.name}'),
+                          label: Text(t.label, style: const TextStyle(fontSize: 12)),
+                          selected: _searchType == t,
+                          onSelected: (_) => _setSearchType(t),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      const Spacer(),
+                      if (_submitted.isNotEmpty)
+                        TextButton(
+                          onPressed: _clearSearch,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: const Size(0, 28),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('清除搜索'),
+                        ),
+                    ],
+                  ),
+                  if (_submitted.isEmpty) _historySection(scheme),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('有中文'),
+                        selected: _onlyChinese,
+                        onSelected: (_) => _switchLanguage(true),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('全部语言'),
+                        selected: !_onlyChinese,
+                        onSelected: (_) => _switchLanguage(false),
+                      ),
+                    ],
+                  ),
+                  if (_loading && _items.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12),
+                      child: LinearProgressIndicator(),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (showRec) SliverToBoxAdapter(child: _recommendSection(scheme)),
+          if (_submitted.isEmpty && hasFilters) SliverToBoxAdapter(child: _filterPanel(scheme)),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: SectionHeader(
+                _submitted.isNotEmpty
+                    ? (_searchType == SearchType.author ? '作者搜索结果' : '搜索结果')
+                    : _hasActiveFilter
+                        ? '筛选结果'
+                        : (_onlyChinese ? '中文热门' : '全站热门'),
+                trailing: _items.isNotEmpty ? '${_items.length} 部' : '',
+              ),
+            ),
+          ),
+          if (_items.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              sliver: SliverGrid(
+                gridDelegate: comicGridDelegate,
+                delegate: SliverChildBuilderDelegate(
+                  (ctx, i) => ComicCard(comic: _items[i], onTap: () => _openComic(_items[i])),
+                  childCount: _items.length,
+                ),
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              child: _footer(scheme),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _historySection(ColorScheme scheme) {
+    final history = widget.store.searchHistory;
+    if (history.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.history, size: 15, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 5),
+              Text('搜索历史', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+              if (!_historyExpanded)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Text('${history.length}', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                ),
+              const Spacer(),
+              TextButton(
+                key: const ValueKey('search-history-toggle'),
+                onPressed: () => setState(() => _historyExpanded = !_historyExpanded),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_historyExpanded ? '收起' : '展开', style: const TextStyle(fontSize: 12)),
+                    const SizedBox(width: 1),
+                    Icon(
+                      _historyExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                      size: 17,
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  setState(() => _historyExpanded = false);
+                  widget.store.clearSearchHistory();
+                },
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('清空', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          if (_historyExpanded)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final q in history)
+                    InputChip(
+                      label: Text(q, style: const TextStyle(fontSize: 12)),
+                      onPressed: () => _applyHistory(q),
+                      onDeleted: () => widget.store.removeSearchHistory(q),
+                      deleteIcon: const Icon(Icons.close, size: 14),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _recommendSection(ColorScheme scheme) {
+    if (!_recLoading && _recs.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Text('推荐', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+                const SizedBox(width: 8),
+                Text('${_recs.length} 部', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _recLoading ? null : () => _loadRecommend(next: true),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('换一批'),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 230,
+            child: _recs.isEmpty
+                ? const Center(
+                    child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _recs.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (ctx, i) => SizedBox(
+                      width: 112,
+                      child: ComicCard(comic: _recs[i], onTap: () => _openComic(_recs[i])),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filterPanel(ColorScheme scheme) {
+    final groups = _catalog.groups.where((g) => g.options.isNotEmpty).toList();
+    if (groups.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('筛选', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              const Spacer(),
+              if (_hasActiveFilter)
+                TextButton(
+                  onPressed: _resetFilters,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('重置', style: TextStyle(fontSize: 12)),
+                )
+              else
+                const SizedBox(height: 28),
+            ],
+          ),
+          for (final group in groups)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 38,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        group.label,
+                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: _filterGroupWrap(group, scheme)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 一组筛选项：自动换行平铺；标签过多时默认只展示前几个，末尾追加「展开全部 / 收起」。
+  Widget _filterGroupWrap(FilterGroup group, ColorScheme scheme) {
+    final expanded = _expandedGroups.contains(group.key);
+    final collapsible = group.options.length > _collapsedFilterCount;
+    final visible = collapsible && !expanded
+        ? group.options.take(_collapsedFilterCount).toList()
+        : group.options;
+    final selected = _filter[group.key] ?? '';
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (group.allowEmpty)
+          _filterChip(
+            key: ValueKey('filter-${group.key}-'),
+            label: '全部',
+            selected: selected.isEmpty,
+            onTap: () => _selectFilter(group.key, ''),
+          ),
+        for (final option in visible)
+          _filterChip(
+            key: ValueKey('filter-${group.key}-${option.value}'),
+            label: option.label,
+            selected: selected == option.value,
+            onTap: () => _selectFilter(group.key, option.value),
+          ),
+        if (collapsible)
+          _filterToggleChip(
+            key: ValueKey('filter-toggle-${group.key}'),
+            label: expanded ? '收起' : '展开全部',
+            expanded: expanded,
+            onTap: () => setState(() {
+              if (expanded) {
+                _expandedGroups.remove(group.key);
+              } else {
+                _expandedGroups.add(group.key);
+              }
+            }),
+          ),
+      ],
+    );
+  }
+
+  Widget _filterChip({
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return ChoiceChip(
+      key: key,
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      selected: selected,
+      onSelected: (_) => onTap(),
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+    );
+  }
+
+  Widget _filterToggleChip({
+    required Key key,
+    required String label,
+    required bool expanded,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: scheme.primary.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: scheme.primary.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: scheme.primary,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _footer(ColorScheme scheme) {
+    if (_items.isEmpty && _loading) return const SizedBox(height: 24);
+    if (_items.isEmpty && _error.isNotEmpty) {
+      return EmptyBox(
+        '加载失败：$_error',
+        actionLabel: '重试',
+        onAction: () => _load(reset: true),
+      );
+    }
+    if (_items.isNotEmpty && _loadingMore) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(8),
+          child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+      );
+    }
+    if (_items.isNotEmpty && _error.isNotEmpty) {
+      return Column(
+        children: [
+          HintText('加载更多失败：$_error'),
+          TextButton(onPressed: () => _load(reset: false), child: const Text('重试')),
+        ],
+      );
+    }
+    if (_end && _items.isNotEmpty) {
+      return const HintText('没有更多了');
+    }
+    if (_items.isEmpty && !_loading) {
+      return EmptyBox(
+        _submitted.isNotEmpty && _searchType == SearchType.author ? '没有找到该作者的作品' : '没有找到相关作品',
+      );
+    }
+    return const SizedBox(height: 8);
+  }
+}

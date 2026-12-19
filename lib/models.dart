@@ -1,0 +1,409 @@
+/// 与具体站点无关的模型。界面层只认这些类型，换源不需要改任何 UI 代码。
+library;
+
+class Comic {
+  /// 源内唯一 id。MangaDex 是 UUID，其它源可能是 path_word 之类。
+  final String pw;
+  final String name;
+  final String cover;
+  final String author;
+
+  /// 收藏 / 浏览时所在的源 id 与名称快照。空表示旧数据（按当前数据源处理）。
+  final String sourceId;
+  final String sourceName;
+
+  /// 与 [author]（按 ` / ` 分隔）一一对应的源内作者标识（拷贝 v3 的 path_word），
+  /// 用于详情页点作者名精确搜索该作者的全部作品；未知时为空。
+  final List<String> authorKeys;
+
+  /// 追读人数（拷贝接口的 popular）；其它源没有就是 0。
+  final int popular;
+  final String brief;
+  final String status;
+  final List<String> tags;
+  final int year;
+
+  const Comic({
+    required this.pw,
+    required this.name,
+    this.cover = '',
+    this.author = '',
+    this.sourceId = '',
+    this.sourceName = '',
+    this.authorKeys = const [],
+    this.popular = 0,
+    this.brief = '',
+    this.status = '',
+    this.tags = const [],
+    this.year = 0,
+  });
+
+  /// 复制一份并绑定数据源（书架 / 浏览历史用）。
+  Comic withSource(String sourceId, {String sourceName = ''}) => Comic(
+        pw: pw,
+        name: name,
+        cover: cover,
+        author: author,
+        sourceId: sourceId,
+        sourceName: sourceName,
+        authorKeys: authorKeys,
+        popular: popular,
+        brief: brief,
+        status: status,
+        tags: tags,
+        year: year,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'pw': pw,
+        'name': name,
+        'cover': cover,
+        'author': author,
+        'sourceId': sourceId,
+        'sourceName': sourceName,
+        'authorKeys': authorKeys,
+        'popular': popular,
+        'brief': brief,
+        'status': status,
+        'tags': tags,
+        'year': year,
+      };
+
+  factory Comic.fromJson(Map<String, dynamic> o) => Comic(
+        pw: '${o['pw'] ?? ''}',
+        name: '${o['name'] ?? ''}',
+        cover: '${o['cover'] ?? ''}',
+        author: '${o['author'] ?? ''}',
+        sourceId: '${o['sourceId'] ?? ''}',
+        sourceName: '${o['sourceName'] ?? ''}',
+        authorKeys: (o['authorKeys'] is List)
+            ? (o['authorKeys'] as List).map((e) => '$e').toList()
+            : const [],
+        popular: _asInt(o['popular']),
+        brief: '${o['brief'] ?? ''}',
+        status: '${o['status'] ?? ''}',
+        tags: (o['tags'] is List)
+            ? (o['tags'] as List).map((e) => '$e').where((e) => e.isNotEmpty).toList()
+            : const [],
+        year: _asInt(o['year']),
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is Comic && other.pw == pw && other.name == name && other.cover == cover;
+
+  @override
+  int get hashCode => Object.hash(pw, name, cover);
+}
+
+class Chapter {
+  final String cid;
+  final String name;
+  final String volume;
+  final String number;
+
+  /// 章节语言：zh / zh-hk / en / ja …
+  final String lang;
+  final int pages;
+
+  const Chapter({
+    required this.cid,
+    required this.name,
+    this.volume = '',
+    this.number = '',
+    this.lang = '',
+    this.pages = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'cid': cid,
+        'name': name,
+        'volume': volume,
+        'number': number,
+        'lang': lang,
+        'pages': pages,
+      };
+
+  factory Chapter.fromJson(Map<String, dynamic> o) => Chapter(
+        cid: '${o['cid'] ?? ''}',
+        name: '${o['name'] ?? ''}',
+        volume: '${o['volume'] ?? ''}',
+        number: '${o['number'] ?? ''}',
+        lang: '${o['lang'] ?? ''}',
+        pages: _asInt(o['pages']),
+      );
+}
+
+class PageImage {
+  final int index;
+  final String url;
+
+  /// 本地已下载页图路径（离线阅读时非空，此时 url 可为空）。
+  final String localPath;
+
+  const PageImage({required this.index, this.url = '', this.localPath = ''});
+}
+
+/// 浏览历史条目：某本漫画读到第几话第几页（只在阅读器真正加载出内容后记录）。
+class RecentEntry {
+  final Comic comic;
+  final Chapter chapter;
+  final int page;
+  final int updatedAt;
+
+  const RecentEntry({
+    required this.comic,
+    required this.chapter,
+    this.page = 0,
+    this.updatedAt = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'comic': comic.toJson(),
+        'chapter': chapter.toJson(),
+        'page': page,
+        'updatedAt': updatedAt,
+      };
+
+  static RecentEntry? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final o = Map<String, dynamic>.from(raw);
+    final comicRaw = o['comic'];
+    if (comicRaw is! Map) return null;
+    final comic = Comic.fromJson(Map<String, dynamic>.from(comicRaw));
+    if (comic.pw.isEmpty) return null;
+    final chapterRaw = o['chapter'];
+    final chapter = chapterRaw is Map
+        ? Chapter.fromJson(Map<String, dynamic>.from(chapterRaw))
+        : const Chapter(cid: '', name: '');
+    final pageRaw = o['page'];
+    final atRaw = o['updatedAt'];
+    return RecentEntry(
+      comic: comic,
+      chapter: chapter,
+      page: pageRaw is int ? pageRaw : int.tryParse('$pageRaw') ?? 0,
+      updatedAt: atRaw is int ? atRaw : int.tryParse('$atRaw') ?? 0,
+    );
+  }
+}
+
+/// 阅读进度：章节 id + 页码 + 章节名（章节名冗余存一份，书架不用回源就能显示）。
+class Progress {
+  final String cid;
+  final int page;
+  final String chapterName;
+
+  /// 上次阅读时间（毫秒时间戳），用于书架「最近阅读」排序；老数据为 0。
+  final int updatedAt;
+
+  const Progress({
+    required this.cid,
+    required this.page,
+    this.chapterName = '',
+    this.updatedAt = 0,
+  });
+}
+
+/// 目录加载结果：items 为空时 note 说明原因；lang 是实际采用的章节语言。
+class ChapterList {
+  final List<Chapter> items;
+  final String note;
+  final String lang;
+
+  const ChapterList({this.items = const [], this.note = '', this.lang = ''});
+}
+
+/// 搜索类型：按作品名或按作者名搜索。
+enum SearchType {
+  title('作品名'),
+  author('作者名');
+
+  final String label;
+  const SearchType(this.label);
+}
+
+/// 排行榜受众分栏（男频 / 女频）。
+enum RankAudience {
+  male('男频', '漫画排行榜(男频)'),
+  female('女频', '漫画排行榜(女频)');
+
+  final String label;
+  final String title;
+  const RankAudience(this.label, this.title);
+}
+
+/// 榜单周期（决定接口的 date_type）。
+enum RankPeriod { day, week, month, total, other }
+
+/// 榜单类型，各源按能力选用（`ComicSource.rankBoards`）。
+///
+/// 拷贝 v3 提供 男频/女频 × 日/周/月/总 共 8 个榜单；
+/// 其它源沿用 general 榜单（popular / rating / latest 等，无受众分栏）。
+enum RankBoard {
+  day('日榜', period: RankPeriod.day, hint: '上升最快'),
+  week('周榜', period: RankPeriod.week, hint: '最近7天'),
+  month('月榜', period: RankPeriod.month, hint: '最近30天'),
+  total('总榜单', period: RankPeriod.total),
+  maleDay('日榜', period: RankPeriod.day, hint: '上升最快', audience: RankAudience.male),
+  maleWeek('周榜', period: RankPeriod.week, hint: '最近7天', audience: RankAudience.male),
+  maleMonth('月榜', period: RankPeriod.month, hint: '最近30天', audience: RankAudience.male),
+  maleTotal('总榜单', period: RankPeriod.total, audience: RankAudience.male),
+  femaleDay('日榜', period: RankPeriod.day, hint: '上升最快', audience: RankAudience.female),
+  femaleWeek('周榜', period: RankPeriod.week, hint: '最近7天', audience: RankAudience.female),
+  femaleMonth('月榜', period: RankPeriod.month, hint: '最近30天', audience: RankAudience.female),
+  femaleTotal('总榜单', period: RankPeriod.total, audience: RankAudience.female),
+  popular('人气榜'),
+  rating('评分榜'),
+  latest('更新榜');
+
+  final String label;
+
+  /// 面板上的补充说明，如「日榜(上升最快)」里的「上升最快」。
+  final String hint;
+  final RankPeriod period;
+  final RankAudience? audience;
+
+  const RankBoard(this.label, {this.period = RankPeriod.other, this.hint = '', this.audience});
+
+  /// 榜单选择面板上显示的完整名字。
+  String get chipLabel => hint.isEmpty ? label : '$label($hint)';
+}
+
+/// 榜单名次升降状态。
+enum RankTrend {
+  up('上升'),
+  down('下降'),
+  flat('持平');
+
+  final String label;
+  const RankTrend(this.label);
+}
+
+/// 榜单条目：漫画 + 当前名次 / 上期名次 / 升降 / 热度。
+class RankItem {
+  final Comic comic;
+
+  /// 当前名次（1 起；0 表示接口未给）。
+  final int sort;
+
+  /// 上期名次（0 表示新上榜）。
+  final int sortLast;
+
+  /// 名次变化：正 = 上升，负 = 下降，0 = 持平。
+  final int riseSort;
+
+  /// 热度增长值。
+  final int riseNum;
+
+  /// 榜单统计周期内的热度（接口 item.popular，用于展示 1903.7W 这类数值）。
+  final int popular;
+
+  /// 作者总数（网页版榜单只列第一作者并标注「等N位」，0 表示按 [comic.author] 推断）。
+  final int authorCount;
+
+  const RankItem({
+    required this.comic,
+    this.sort = 0,
+    this.sortLast = 0,
+    this.riseSort = 0,
+    this.riseNum = 0,
+    this.popular = 0,
+    this.authorCount = 0,
+  });
+
+  RankTrend get trend {
+    if (riseSort > 0) return RankTrend.up;
+    if (riseSort < 0) return RankTrend.down;
+    return RankTrend.flat;
+  }
+
+  /// 展示用热度：优先榜单热度，其次漫画总热度。
+  int get displayPopular => popular > 0 ? popular : comic.popular;
+}
+
+/// 热度格式化：19037375 → 1903.7W；小于 1 万原样显示。
+String formatPopular(int value) {
+  if (value <= 0) return '';
+  if (value >= 100000000) return '${(value / 100000000).toStringAsFixed(1)}亿';
+  if (value >= 10000) return '${(value / 10000).toStringAsFixed(1)}W';
+  return '$value';
+}
+
+/// 把 `作者A / 作者B` 拆成作者名列表。
+List<String> splitAuthors(String author) => author
+    .split(RegExp(r'\s*/\s*'))
+    .map((e) => e.trim())
+    .where((e) => e.isNotEmpty)
+    .toList();
+
+/// 榜单作者展示：单作者原样；多作者显示「第一作者 等N位」。
+String formatRankAuthor(String author) {
+  final names = splitAuthors(author);
+  if (names.isEmpty) return '佚名';
+  if (names.length == 1) return names.first;
+  return '${names.first} 等${names.length}位';
+}
+
+/// 标签 / 筛选菜单里的一个可选项。
+class FilterOption {
+  final String label;
+  final String value;
+
+  const FilterOption({required this.label, required this.value});
+}
+
+/// 一组筛选项（如：题材 / 分类 / 排序 / 标签）。
+class FilterGroup {
+  final String key;
+  final String label;
+  final List<FilterOption> options;
+
+  /// 是否提供「全部」空选项（排序类分组通常不需要）。
+  final bool allowEmpty;
+
+  const FilterGroup({
+    required this.key,
+    required this.label,
+    this.options = const [],
+    this.allowEmpty = true,
+  });
+}
+
+/// 某个源提供的筛选菜单目录，以及默认选中的选项（分组 key → option value）。
+class FilterCatalog {
+  final List<FilterGroup> groups;
+  final Map<String, String> defaults;
+
+  const FilterCatalog({this.groups = const [], this.defaults = const {}});
+
+  bool get isEmpty => groups.every((g) => g.options.isEmpty || g.key == 'ordering');
+}
+
+/// 章节语言的人类可读名。
+String langName(String code) => switch (code) {
+      'zh' || 'zh-hk' || 'zh-tw' => '中文',
+      'en' => '英文',
+      'ja' => '日文',
+      'ko' => '韩文',
+      'es' || 'es-la' => '西班牙文',
+      'fr' => '法文',
+      'ru' => '俄文',
+      'pt-br' => '葡萄牙文',
+      _ => code.isEmpty ? '未知' : code,
+    };
+
+/// 把 MangaDex 的英文 status 转成中文。
+String statusName(String raw) => switch (raw.toLowerCase()) {
+      'ongoing' => '连载中',
+      'completed' => '已完结',
+      'hiatus' => '休载',
+      'cancelled' => '停止连载',
+      _ => raw,
+    };
+
+int _asInt(Object? v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  return 0;
+}

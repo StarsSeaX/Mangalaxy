@@ -1,0 +1,409 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import '../models.dart';
+import 'comic_source.dart';
+import 'http.dart';
+import 'site/copymanga_site_client.dart';
+import 'site/copy_directory.dart';
+import 'site/site_hosts.dart';
+import 'site/site_html.dart';
+import 'site/site_parsing.dart';
+import 'source_config.dart';
+
+/// 拷贝漫画「网页通道」数据源：以纯 HTTP 访问网页站。
+///
+/// 与 `CopymangaSource`（api 域的 v3 接口）是两个独立引擎，互不影响。
+/// 抓取走纯 HTTP（package:http），不依赖 WebView；节点池是网页站镜像域名，不是 api.* 域名。
+class CopymangaSiteSource extends ComicSource {
+  CopymangaSiteSource(
+    this.cfg, {
+    Future<List<String>> Function()? directory,
+    void Function()? onStaleDirectory,
+  })  : _directory = directory ??
+            (() async => cfg.builtIn ? CopyDirectory.instance.siteHosts() : const <String>[]),
+        _onStaleDirectory = onStaleDirectory ?? CopyDirectory.instance.invalidate {
+    _hosts = cfg.hosts.isEmpty ? const [defaultHost] : cfg.hosts;
+    _activeHost = _hosts.first;
+  }
+
+  final SourceConfig cfg;
+  final Future<List<String>> Function() _directory;
+  final void Function() _onStaleDirectory;
+
+  @override
+  SourceConfig get config => cfg;
+
+  @override
+  String get homepage => cfg.homepage.isEmpty ? defaultHomepage : cfg.homepage;
+
+  @override
+  String get description => cfg.note.isNotEmpty
+      ? cfg.note
+      : '拷贝漫画网页通道：搜索走站内接口，章节与页图走密文解密 · ${cfg.hosts.length} 个站点节点自动降级';
+
+  late final List<String> _hosts;
+  late String _activeHost;
+
+  /// _activeHost 是否来自一次真实成功（而不是「列表第一个」的默认值）。
+  bool _activeVerified = false;
+
+  /// 最近一次目录发现的站点节点（排在静态节点池前面）。
+  List<String> _freshHosts = const [];
+
+  /// 最近失败过的节点（host → 失败时刻）：45 秒内排到候选末尾。
+  final Map<String, int> _failedAt = {};
+
+  String lastError = '';
+  String get lastHost => _activeHost;
+
+  final Map<String, CopymangaSiteClient> _clients = {};
+
+  CopymangaSiteClient _clientFor(String host) => _clients.putIfAbsent(
+        host,
+        () => CopymangaSiteClient(
+          host,
+          referer: cfg.referer.isEmpty ? null : cfg.referer,
+          timeout: const Duration(seconds: 10),
+        ),
+      );
+
+  int get _now => DateTime.now().millisecondsSinceEpoch;
+
+  // ---------------- 节点轮换 ----------------
+
+  Future<List<String>> _candidateHosts() async {
+    List<String> discovered = const [];
+    try {
+      final raw = await _directory();
+      discovered = raw
+          .map((h) => h.trim().replaceFirst(RegExp(r'/+$'), ''))
+          .where((h) => h.isNotEmpty)
+          .toList();
+    } catch (_) {
+      discovered = const [];
+    }
+    _freshHosts = discovered;
+    final seen = <String>{};
+    final out = <String>[];
+    for (final h in [...discovered, ..._hosts]) {
+      if (seen.add(h)) out.add(h);
+    }
+    return out;
+  }
+
+  List<String> _orderedHosts(List<String> all) {
+    String seed;
+    if (_activeVerified && all.contains(_activeHost)) {
+      seed = _activeHost;
+    } else if (_freshHosts.isNotEmpty) {
+      seed = _freshHosts.first;
+    } else {
+      seed = _activeHost;
+    }
+    final base = SiteHosts.ordered(all, seed);
+    final now = _now;
+    final healthy = <String>[];
+    final recent = <String>[];
+    for (final h in base) {
+      final t = _failedAt[h] ?? 0;
+      if (now - t > _hostCooldownMs) {
+        healthy.add(h);
+      } else {
+        recent.add(h);
+      }
+    }
+    return [...healthy, ...recent];
+  }
+
+  void _invalidateDirectoryIfFresh() {
+    if (_freshHosts.isNotEmpty) {
+      try {
+        _onStaleDirectory();
+      } catch (_) {}
+    }
+  }
+
+  /// 依次试节点，命中后把它提到最前。最多试 3 个、总耗时不超过 20 秒、单节点不超过 12 秒。
+  Future<T> _withHosts<T>(Future<T> Function(CopymangaSiteClient client, String host) block) async {
+    final ordered = _orderedHosts(await _candidateHosts());
+    if (ordered.isEmpty) throw const SourceException('所有节点均不可用');
+    final failedAliases = <String>{};
+    final deferred = <String>[];
+    var attempts = 0;
+    SourceException? last;
+    final deadline = _now + _callBudgetMs;
+
+    Future<T?> attempt(String host) async {
+      final remaining = deadline - _now;
+      if (remaining <= 0) {
+        last = const SourceException('节点响应超时（20 秒）');
+        return null;
+      }
+      final limit = math.min(_attemptTimeoutMs, remaining);
+      final hostName = SourceConfig.hostOf(host).isEmpty ? host : SourceConfig.hostOf(host);
+      try {
+        final value = await block(_clientFor(host), host).timeout(Duration(milliseconds: limit));
+        _activeHost = host;
+        _activeVerified = true;
+        lastError = '';
+        _failedAt.remove(host);
+        return value;
+      } on TimeoutException {
+        last = SourceException('$hostName 响应超时（${limit ~/ 1000} 秒）');
+        _failedAt[host] = _now;
+        return null;
+      } catch (e) {
+        last = e is SourceException ? e : SourceException(describeError(e));
+        _failedAt[host] = _now;
+        return null;
+      }
+    }
+
+    for (final host in ordered) {
+      if (attempts >= _maxHostsPerCall) break;
+      if (_now >= deadline) break;
+      if (failedAliases.contains(SiteHosts.aliasKey(host))) {
+        deferred.add(host);
+        continue;
+      }
+      attempts++;
+      final v = await attempt(host);
+      if (v != null) return v;
+      failedAliases.add(SiteHosts.aliasKey(host));
+    }
+
+    for (final host in deferred) {
+      if (attempts >= _maxHostsPerCall) break;
+      if (_now >= deadline) break;
+      attempts++;
+      final v = await attempt(host);
+      if (v != null) return v;
+    }
+
+    lastError = last?.message ?? '所有节点均不可用';
+    _invalidateDirectoryIfFresh();
+    throw last ?? const SourceException('所有节点均不可用');
+  }
+
+  Comic _toComic(SiteCard card) =>
+      Comic(pw: card.slug, name: card.title, cover: card.cover, author: card.author);
+
+  // ---------------- 探活 ----------------
+
+  @override
+  Future<ProbeResult> probe() async {
+    final t0 = _now;
+    final all = await _candidateHosts();
+    if (all.isEmpty) return const ProbeResult(false, '没有配置节点');
+    final order = _orderedHosts(all).take(_maxProbeHosts).toList();
+    final deadline = t0 + _probeBudgetMs;
+    var reason = '所有节点都无响应';
+    var endpoint = '';
+    for (final host in order) {
+      final remaining = deadline - _now;
+      if (remaining < _minProbeLeftMs) break;
+      endpoint = host;
+      final hostName = SourceConfig.hostOf(host).isEmpty ? host : SourceConfig.hostOf(host);
+      final client = _clientFor(host);
+      final limit = math.min(remaining, _attemptProbeTimeoutMs);
+      try {
+        final list = await () async {
+          final homeHtml = await client.home();
+          if (!SiteHtml.looksLikeSiteHome(homeHtml)) {
+            throw const SourceException('首页指纹不匹配（不是拷贝漫画，或被劫持/拦截）');
+          }
+          return client.discover(0, 24);
+        }().timeout(Duration(milliseconds: limit));
+        if (list.isNotEmpty) {
+          _activeHost = host;
+          _activeVerified = true;
+          lastError = '';
+          _failedAt.remove(host);
+          return ProbeResult(
+            true,
+            '可用 · 示例《${list.first.title}》',
+            elapsedMs: _now - t0,
+            endpoint: host,
+          );
+        }
+        _failedAt[host] = _now;
+        reason = '$hostName 能连上但没解析出作品（/comics 页面结构可能变了）';
+      } on TimeoutException {
+        _failedAt[host] = _now;
+        reason = '$hostName 在 ${limit ~/ 1000} 秒内没有响应';
+      } catch (e) {
+        _failedAt[host] = _now;
+        final msg = e is SourceException ? e.message : describeError(e);
+        reason = '$hostName：$msg';
+      }
+    }
+    _invalidateDirectoryIfFresh();
+    return ProbeResult(false, reason, elapsedMs: _now - t0, endpoint: endpoint);
+  }
+
+  // ---------------- 能力实现 ----------------
+
+  @override
+  Future<List<Comic>> discover(int offset, int limit, bool onlyChinese) async {
+    final cards = await _withHosts((c, _) => c.discover(offset, limit));
+    return cards.map(_toComic).toList();
+  }
+
+  @override
+  Future<List<Comic>> search(String query, int offset, int limit, {SearchType type = SearchType.title}) async {
+    final page = await _withHosts(
+      (c, _) => c.search(
+        query,
+        offset: offset,
+        limit: limit,
+        qType: type == SearchType.author ? 'author' : '',
+      ),
+    );
+    return page.items.map(_toComic).toList();
+  }
+
+  @override
+  List<RankBoard> get rankBoards => const [
+        RankBoard.maleDay,
+        RankBoard.maleWeek,
+        RankBoard.maleMonth,
+        RankBoard.maleTotal,
+        RankBoard.femaleDay,
+        RankBoard.femaleWeek,
+        RankBoard.femaleMonth,
+        RankBoard.femaleTotal,
+      ];
+
+  @override
+  Future<List<RankItem>> ranking(RankBoard board, int limit) async {
+    final type = board.audience == RankAudience.female ? 'female' : 'male';
+    final table = switch (board.period) {
+      RankPeriod.day => 'day',
+      RankPeriod.week => 'week',
+      RankPeriod.month => 'month',
+      RankPeriod.total => 'total',
+      _ => switch (board) {
+          RankBoard.rating => 'month',
+          RankBoard.popular => 'total',
+          _ => 'day',
+        },
+    };
+    final entries = await _withHosts((c, _) => c.ranking(type: type, table: table));
+    final take = entries.take(math.max(1, limit)).toList();
+    final out = <RankItem>[];
+    for (var i = 0; i < take.length; i++) {
+      final e = take[i];
+      final card = e.card;
+      final comic = Comic(
+        pw: card.slug,
+        name: card.title,
+        cover: card.cover,
+        author: card.author,
+        authorKeys: e.authorKeys,
+      );
+      final riseSort = switch (e.trend) {
+        RankTrend.up => 1,
+        RankTrend.down => -1,
+        RankTrend.flat => 0,
+      };
+      out.add(RankItem(
+        comic: comic,
+        sort: e.rank > 0 ? e.rank : i + 1,
+        riseSort: riseSort,
+        popular: e.popular,
+        authorCount: e.authorCount,
+      ));
+    }
+    return out;
+  }
+
+  FilterCatalog? _catalog;
+  int _catalogAt = 0;
+  static const int _catalogTtlMs = 10 * 60 * 1000;
+
+  @override
+  Future<FilterCatalog> filterCatalog() async {
+    final cached = _catalog;
+    if (cached != null && _now - _catalogAt < _catalogTtlMs) return cached;
+    final catalog = await _withHosts((c, _) => c.filterCatalog());
+    _catalog = catalog;
+    _catalogAt = _now;
+    return catalog;
+  }
+
+  @override
+  Future<List<Comic>> browse(Map<String, String> filter, int offset, int limit) async {
+    final cards = await _withHosts((c, _) => c.browse(filter, offset, limit));
+    return cards.map(_toComic).toList();
+  }
+
+  @override
+  Future<ChapterList> chapters(Comic comic) async {
+    final d = await _withHosts((c, _) => c.detail(comic.pw));
+    final items = [
+      for (final ch in d.chapters) Chapter(cid: ch.id, name: ch.name, volume: ch.group, lang: 'zh'),
+    ];
+    final groups = d.chapters.map((ch) => ch.group).toSet();
+    final note = StringBuffer();
+    if (d.chapterSource == 'dom') {
+      note.write('章节由页面 DOM 回退解析（密文通道不可用');
+      if (d.note.isNotEmpty) note.write('：${d.note}');
+      note.write('）。');
+    }
+    if (groups.length > 1) note.write(' 共 ${groups.length} 个分组，已合并列出。');
+    return ChapterList(items: items, note: note.toString().trim(), lang: 'zh');
+  }
+
+  @override
+  Future<List<PageImage>> pages(Comic comic, Chapter chapter) async {
+    final path = '/comic/${CopymangaSiteClient.enc(comic.pw)}/chapter/${CopymangaSiteClient.enc(chapter.cid)}';
+    final rd = await _withHosts((c, _) => c.reader(path));
+    return [
+      for (var i = 0; i < rd.images.length; i++) PageImage(index: i, url: rd.images[i]),
+    ];
+  }
+
+  @override
+  Map<String, String>? imageHeaders(String url) {
+    if (url.trim().isEmpty) return null;
+    final u = url.toLowerCase();
+    final own = [ _activeHost, ..._freshHosts, ..._hosts ].any((h) {
+      final host = SourceConfig.hostOf(h).toLowerCase();
+      return host.isNotEmpty && u.contains('://$host');
+    });
+    final onCdn = _cdnMarkers.any(u.contains);
+    if (!own && !onCdn) return null;
+    return {
+      'User-Agent': browserUa,
+      'Referer': '${_activeHost.replaceFirst(RegExp(r'/+$'), '')}/',
+    };
+  }
+
+  static const String defaultHost = 'https://www.copy5000.com';
+  static const String defaultHomepage = 'https://www.copy5000.com';
+  static const String browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36';
+
+  static const int _maxHostsPerCall = 3;
+  static const int _maxProbeHosts = 3;
+  static const int _probeBudgetMs = 12000;
+  static const int _attemptProbeTimeoutMs = 5500;
+  static const int _minProbeLeftMs = 2500;
+  static const int _callBudgetMs = 20000;
+  static const int _attemptTimeoutMs = 12000;
+  static const int _hostCooldownMs = 45000;
+
+  static const List<String> _cdnMarkers = [
+    'mangafunb',
+    'xsskc',
+    'mangacopy',
+    '2026copy',
+    '2025copy',
+    '2027copy',
+    'copy-manga',
+    'copy20',
+    'copymanga',
+    'copy3000',
+  ];
+}
