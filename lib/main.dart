@@ -15,6 +15,7 @@ import 'ui/me_page.dart';
 import 'ui/rank_page.dart';
 import 'ui/shelf_page.dart';
 import 'ui/theme.dart';
+import 'ui/update_prompt.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -96,7 +97,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       _registry.activeId,
       sourceName: active?.config.name ?? '',
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _startupAuto());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _startupAuto();
+      checkUpdateOnStartup(context: context, store: widget.store);
+    });
   }
 
   @override

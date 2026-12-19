@@ -23,13 +23,15 @@ class LocalStore extends ChangeNotifier {
   static const _keyShelfView = 'shelfView';
   static const _keySearchHistory = 'search_history';
   static const _keyRecentHistory = 'recent_history';
+  static const _keyUpdateSkip = 'update_skip_version';
 
   static const int searchHistoryLimit = 12;
   static const int recentHistoryLimit = 100;
 
   /// 进度存储键里的来源分隔符：`<sourceId>\u0001<pw>`；旧数据没有分隔符。
   static const String _sep = '\u0001';
-  static String _progressKeyOf(String pw, String sourceId) => sourceId.isEmpty ? pw : '$sourceId$_sep$pw';
+  static String _progressKeyOf(String pw, String sourceId) =>
+      sourceId.isEmpty ? pw : '$sourceId$_sep$pw';
 
   /// 浅色系主题 id（其余按深色处理）。
   static const Set<String> lightThemeIds = {
@@ -49,6 +51,7 @@ class LocalStore extends ChangeNotifier {
   ReaderPrefs _readerPrefs = const ReaderPrefs();
   List<String> _searchHistory = [];
   List<RecentEntry> _recent = [];
+  String _updateSkipVersion = '';
 
   /// 书架视图：shelf（3D 书架）/ grid（网格）/ list（列表）。
   String _shelfView = 'shelf';
@@ -96,27 +99,36 @@ class LocalStore extends ChangeNotifier {
     }
     _dark = _kv.getString(_keyDark) != 'false';
     final storedTheme = _kv.getString(_keyTheme);
-    _themeId = (storedTheme != null && storedTheme.isNotEmpty) ? storedTheme : (_dark ? 'dark' : 'light');
+    _themeId = (storedTheme != null && storedTheme.isNotEmpty)
+        ? storedTheme
+        : (_dark ? 'dark' : 'light');
     _dark = !lightThemeIds.contains(_themeId);
     try {
       final raw = _kv.getString(_keyReaderPrefs);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
-          _readerPrefs = ReaderPrefs.fromJson(Map<String, dynamic>.from(decoded));
+          _readerPrefs = ReaderPrefs.fromJson(
+            Map<String, dynamic>.from(decoded),
+          );
         }
       } else {
         // 兼容旧版「右→左阅读」开关（默认开启）
         final rtl = _kv.getString(_keyRtl) != 'false';
         _readerPrefs = ReaderPrefs(
-          readingDirection: rtl ? ReaderReadingDirection.rightToLeft : ReaderReadingDirection.leftToRight,
+          readingDirection: rtl
+              ? ReaderReadingDirection.rightToLeft
+              : ReaderReadingDirection.leftToRight,
         );
       }
     } catch (_) {
       _readerPrefs = const ReaderPrefs();
     }
+    _updateSkipVersion = _kv.getString(_keyUpdateSkip) ?? '';
     final view = _kv.getString(_keyShelfView);
-    _shelfView = (view == 'grid' || view == 'list' || view == 'shelf') ? view! : 'shelf';
+    _shelfView = (view == 'grid' || view == 'list' || view == 'shelf')
+        ? view!
+        : 'shelf';
     try {
       final raw = _kv.getString(_keySearchHistory);
       if (raw != null && raw.isNotEmpty) {
@@ -197,11 +209,23 @@ class LocalStore extends ChangeNotifier {
   }
 
   /// 兼容旧接口：右→左阅读 = 阅读方向为从右到左。
-  bool get rtl => _readerPrefs.readingDirection == ReaderReadingDirection.rightToLeft;
+  bool get rtl =>
+      _readerPrefs.readingDirection == ReaderReadingDirection.rightToLeft;
   set rtl(bool v) {
-    final dir = v ? ReaderReadingDirection.rightToLeft : ReaderReadingDirection.leftToRight;
+    final dir = v
+        ? ReaderReadingDirection.rightToLeft
+        : ReaderReadingDirection.leftToRight;
     if (_readerPrefs.readingDirection == dir) return;
     updateReaderPrefs((p) => p.copyWith(readingDirection: dir));
+  }
+
+  /// 用户选择「不再提醒此版本」的版本号；有更新的版本时仍会提示。
+  String get updateSkipVersion => _updateSkipVersion;
+  set updateSkipVersion(String v) {
+    if (_updateSkipVersion == v) return;
+    _updateSkipVersion = v;
+    _kv.setString(_keyUpdateSkip, v);
+    notifyListeners();
   }
 
   String get shelfView => _shelfView;
@@ -214,8 +238,10 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool inShelf(String pw, {String sourceId = ''}) => _shelf.any(
-        (c) => c.pw == pw && (sourceId.isEmpty || c.sourceId.isEmpty || c.sourceId == sourceId),
-      );
+    (c) =>
+        c.pw == pw &&
+        (sourceId.isEmpty || c.sourceId.isEmpty || c.sourceId == sourceId),
+  );
 
   /// 把旧版没有来源标记的书架 / 历史 / 进度归到当前数据源（启动时调用一次）。
   void migrateLegacySources(String activeId, {String sourceName = ''}) {
@@ -224,7 +250,10 @@ class LocalStore extends ChangeNotifier {
     for (var i = 0; i < _shelf.length; i++) {
       final c = _shelf[i];
       if (c.sourceId.isEmpty) {
-        _shelf[i] = c.withSource(activeId, sourceName: c.sourceName.isEmpty ? sourceName : c.sourceName);
+        _shelf[i] = c.withSource(
+          activeId,
+          sourceName: c.sourceName.isEmpty ? sourceName : c.sourceName,
+        );
         changed = true;
       }
     }
@@ -242,7 +271,12 @@ class LocalStore extends ChangeNotifier {
       final e = _recent[i];
       if (e.comic.sourceId.isEmpty) {
         _recent[i] = RecentEntry(
-          comic: e.comic.withSource(activeId, sourceName: e.comic.sourceName.isEmpty ? sourceName : e.comic.sourceName),
+          comic: e.comic.withSource(
+            activeId,
+            sourceName: e.comic.sourceName.isEmpty
+                ? sourceName
+                : e.comic.sourceName,
+          ),
           chapter: e.chapter,
           page: e.page,
           updatedAt: e.updatedAt,
@@ -346,14 +380,19 @@ class LocalStore extends ChangeNotifier {
   }
 
   void _saveRecent() {
-    _kv.setString(_keyRecentHistory, jsonEncode(_recent.map((e) => e.toJson()).toList()));
+    _kv.setString(
+      _keyRecentHistory,
+      jsonEncode(_recent.map((e) => e.toJson()).toList()),
+    );
   }
 
   /// @return true 表示加入，false 表示移出
   bool toggleShelf(Comic c) {
     var i = _shelf.indexWhere((x) => x.pw == c.pw && x.sourceId == c.sourceId);
     if (i < 0) {
-      i = _shelf.indexWhere((x) => x.pw == c.pw && (x.sourceId.isEmpty || c.sourceId.isEmpty));
+      i = _shelf.indexWhere(
+        (x) => x.pw == c.pw && (x.sourceId.isEmpty || c.sourceId.isEmpty),
+      );
     }
     final bool added;
     if (i >= 0) {
@@ -370,7 +409,11 @@ class LocalStore extends ChangeNotifier {
 
   void removeFromShelf(String pw, {String sourceId = ''}) {
     final before = _shelf.length;
-    _shelf.removeWhere((c) => c.pw == pw && (sourceId.isEmpty || c.sourceId.isEmpty || c.sourceId == sourceId));
+    _shelf.removeWhere(
+      (c) =>
+          c.pw == pw &&
+          (sourceId.isEmpty || c.sourceId.isEmpty || c.sourceId == sourceId),
+    );
     if (_shelf.length == before) return;
     _saveShelf();
     notifyListeners();
@@ -382,9 +425,13 @@ class LocalStore extends ChangeNotifier {
     if (to.pw.isEmpty || to.sourceId.isEmpty) return false;
     var changed = false;
 
-    var i = _shelf.indexWhere((x) => x.pw == from.pw && x.sourceId == from.sourceId);
+    var i = _shelf.indexWhere(
+      (x) => x.pw == from.pw && x.sourceId == from.sourceId,
+    );
     if (i < 0) {
-      i = _shelf.indexWhere((x) => x.pw == from.pw && (x.sourceId.isEmpty || from.sourceId.isEmpty));
+      i = _shelf.indexWhere(
+        (x) => x.pw == from.pw && (x.sourceId.isEmpty || from.sourceId.isEmpty),
+      );
     }
     if (i >= 0) {
       _shelf[i] = to;
@@ -393,7 +440,8 @@ class LocalStore extends ChangeNotifier {
 
     final oldKey = _progressKeyOf(from.pw, from.sourceId);
     Progress? oldP = _progress.remove(oldKey);
-    if (oldP == null && from.sourceId.isNotEmpty) oldP = _progress.remove(from.pw);
+    if (oldP == null && from.sourceId.isNotEmpty)
+      oldP = _progress.remove(from.pw);
     if (oldP == null && oldKey != from.pw) oldP = _progress.remove(from.pw);
     if (oldP != null) {
       _progress[_progressKeyOf(to.pw, to.sourceId)] = oldP;
@@ -407,19 +455,21 @@ class LocalStore extends ChangeNotifier {
         nextRecent.add(e);
         continue;
       }
-      nextRecent.add(RecentEntry(
-        comic: to,
-        chapter: Chapter(
-          cid: '',
-          name: e.chapter.name,
-          volume: e.chapter.volume,
-          number: e.chapter.number,
-          lang: e.chapter.lang,
-          pages: e.chapter.pages,
+      nextRecent.add(
+        RecentEntry(
+          comic: to,
+          chapter: Chapter(
+            cid: '',
+            name: e.chapter.name,
+            volume: e.chapter.volume,
+            number: e.chapter.number,
+            lang: e.chapter.lang,
+            pages: e.chapter.pages,
+          ),
+          page: e.page,
+          updatedAt: e.updatedAt,
         ),
-        page: e.page,
-        updatedAt: e.updatedAt,
-      ));
+      );
       recentChanged = true;
     }
     if (recentChanged) {
@@ -477,7 +527,10 @@ class LocalStore extends ChangeNotifier {
   }
 
   void _saveShelf() {
-    _kv.setString(_keyShelf, jsonEncode(_shelf.map((c) => c.toJson()).toList()));
+    _kv.setString(
+      _keyShelf,
+      jsonEncode(_shelf.map((c) => c.toJson()).toList()),
+    );
   }
 
   void _saveProgress() {
@@ -485,7 +538,12 @@ class LocalStore extends ChangeNotifier {
       _keyProgress,
       jsonEncode(
         _progress.map(
-          (k, v) => MapEntry(k, {'cid': v.cid, 'page': v.page, 'chapterName': v.chapterName, 'at': v.updatedAt}),
+          (k, v) => MapEntry(k, {
+            'cid': v.cid,
+            'page': v.page,
+            'chapterName': v.chapterName,
+            'at': v.updatedAt,
+          }),
         ),
       ),
     );

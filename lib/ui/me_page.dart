@@ -12,6 +12,7 @@ import 'downloads_page.dart';
 import 'history_page.dart';
 import 'sources_page.dart';
 import 'theme.dart';
+import 'update_prompt.dart';
 
 class MePage extends StatefulWidget {
   final LocalStore store;
@@ -70,42 +71,8 @@ class _MePageState extends State<MePage> {
       return;
     }
     final update = info;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('发现新版本 ${update.version}'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('当前版本 $appVersion，最新版本 ${update.version}'),
-                if (update.notes.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    update.notes,
-                    style: const TextStyle(fontSize: 13, height: 1.5),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(update.hasApk ? '立即更新' : '前往下载'),
-          ),
-        ],
-      ),
-    );
-    if (go != true || !mounted) return;
+    final go = await showUpdateDialog(context, update, store: widget.store);
+    if (!go || !mounted) return;
     if (update.hasApk) {
       await _downloadAndInstall(update);
     } else {
