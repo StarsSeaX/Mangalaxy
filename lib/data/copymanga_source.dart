@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../models.dart';
 import 'comic_source.dart';
+import 'comment_parser.dart';
 import 'http.dart';
 import 'site/copy_directory.dart';
 import 'source_config.dart';
@@ -1024,6 +1025,32 @@ class CopymangaSource extends ComicSource {
     ];
     _putCache(_pagesCache, key, pages);
     return pages;
+  }
+
+  /// 章节评论：`/api/v3/roasts?chapter_id=&limit=&offset=&_update=true`。
+  /// 每页固定返回 10 条（新评论在前），`total` 为评论总数；`offset` 超出后由界面停止加载。
+  @override
+  Future<ChapterCommentFeed?> comments(
+    Comic comic,
+    Chapter chapter, {
+    int offset = 0,
+    int limit = 10,
+  }) async {
+    final cid = chapter.cid.trim();
+    if (cid.isEmpty) return null;
+    final off = offset < 0 ? 0 : offset;
+    final root = await _get(
+      '/api/v3/roasts',
+      params: [
+        MapEntry('chapter_id', cid),
+        MapEntry('limit', '${limit.clamp(1, _apiMaxLimit)}'),
+        MapEntry('offset', '$off'),
+        const MapEntry('_update', 'true'),
+      ],
+      lite: true,
+      timeout: const Duration(seconds: 8),
+    );
+    return parseChapterCommentFeed(root, offset: off);
   }
 
   static const String browserUa =

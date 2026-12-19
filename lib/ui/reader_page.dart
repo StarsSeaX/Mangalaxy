@@ -11,6 +11,7 @@ import '../data/reader_platform.dart';
 import '../data/reader_prefs.dart';
 import '../data/source_registry.dart';
 import '../models.dart';
+import 'reader_comments.dart';
 import 'reader_settings_sheet.dart';
 import 'widgets.dart';
 
@@ -56,6 +57,18 @@ class _ReaderPageState extends State<ReaderPage> {
   int _current = 0;
   int _loadSeq = 0;
   bool _chaptersLoading = false;
+
+  /// 本章读者评论（为空表示没有评论或当前源不提供评论，不追加评论尾页）。
+  List<ChapterComment> _comments = const [];
+  int _commentsTotal = 0;
+  int _commentsOffset = 0;
+  bool _commentsHasMore = false;
+  bool _commentsLoadingMore = false;
+
+  bool get _hasCommentTail => _comments.isNotEmpty;
+
+  /// 图片页数 + 章末评论尾页。
+  int get _itemCount => _pages.length + (_hasCommentTail ? 1 : 0);
 
   PageController? _pageController;
   final ScrollController _scrollController = ScrollController();
@@ -225,6 +238,11 @@ class _ReaderPageState extends State<ReaderPage> {
       _loading = true;
       _error = '';
       _pages = [];
+      _comments = const [];
+      _commentsTotal = 0;
+      _commentsOffset = 0;
+      _commentsHasMore = false;
+      _commentsLoadingMore = false;
     });
     final src = _src;
     if (src == null) {
@@ -270,6 +288,7 @@ class _ReaderPageState extends State<ReaderPage> {
       });
       _saveProgress(safe);
       _precacheAround(safe);
+      unawaited(_loadComments(seq));
       if (_chapters.isEmpty) _ensureChapters(seq);
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
@@ -302,14 +321,94 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
+  /// 加载本章评论。源不提供评论（null）、没有评论或失败时都不追加评论尾页。
+  Future<void> _loadComments(int seq) async {
+    final src = _src;
+    final chapter = _chapter;
+    if (src == null || chapter.cid.isEmpty) return;
+    try {
+      final feed = await src.comments(widget.comic, chapter, offset: 0);
+      if (!mounted || seq != _loadSeq) return;
+      if (feed == null || feed.comments.isEmpty) return;
+      final seen = <String>{};
+      final list = <ChapterComment>[];
+      for (final c in feed.comments) {
+        if (c.message.trim().isEmpty) continue;
+        if (seen.add(c.identity)) list.add(c);
+      }
+      if (list.isEmpty) return;
+      final total = feed.total < list.length ? list.length : feed.total;
+      setState(() {
+        _comments = list;
+        _commentsTotal = total;
+        _commentsOffset = feed.comments.length;
+        _commentsHasMore = _commentsOffset < total;
+      });
+    } catch (_) {
+      // 评论加载失败不干扰阅读
+    }
+  }
+
+  Future<void> _loadMoreComments() async {
+    if (_commentsLoadingMore || !_commentsHasMore) return;
+    final src = _src;
+    final chapter = _chapter;
+    if (src == null) return;
+    final seq = _loadSeq;
+    setState(() => _commentsLoadingMore = true);
+    try {
+      final feed = await src.comments(
+        widget.comic,
+        chapter,
+        offset: _commentsOffset,
+      );
+      if (!mounted || seq != _loadSeq) return;
+      if (feed == null) return;
+      final seen = _comments.map((c) => c.identity).toSet();
+      final add = <ChapterComment>[];
+      for (final c in feed.comments) {
+        if (c.message.trim().isEmpty) continue;
+        if (seen.add(c.identity)) add.add(c);
+      }
+      setState(() {
+        _comments = [..._comments, ...add];
+        _commentsOffset = _commentsOffset + feed.comments.length;
+        final total = feed.total < _comments.length
+            ? _comments.length
+            : feed.total;
+        _commentsTotal = total;
+        _commentsHasMore =
+            feed.comments.isNotEmpty &&
+            add.isNotEmpty &&
+            _commentsOffset < total;
+      });
+    } catch (_) {
+      // 失败保留「加载更多」按钮，可再次点击重试
+    } finally {
+      if (mounted) setState(() => _commentsLoadingMore = false);
+    }
+  }
+
+  Widget _commentsTail() => ReaderCommentsSection(
+    comments: _comments,
+    total: _commentsTotal,
+    loadingMore: _commentsLoadingMore,
+    onLoadMore: _loadMoreComments,
+  );
+
   /// 只有真正加载出页面内容后才写进度 + 记录浏览历史（仅点详情页不会走到这里）。
+  /// 停在评论尾页时按最后一页图片记录进度。
   void _saveProgress(int page) {
+    if (_pages.isEmpty) return;
+    final safe = page < 0
+        ? 0
+        : (page >= _pages.length ? _pages.length - 1 : page);
     widget.store.saveProgress(
       widget.comic.pw,
       sourceId: widget.comic.sourceId,
       cid: _chapter.cid,
       chapterName: _chapter.name,
-      page: page,
+      page: safe,
       comic: widget.comic,
     );
   }
@@ -333,6 +432,11 @@ class _ReaderPageState extends State<ReaderPage> {
       _chapterIndex = idx;
       _chapter = _chapters[idx];
       _current = 0;
+      _comments = const [];
+      _commentsTotal = 0;
+      _commentsOffset = 0;
+      _commentsHasMore = false;
+      _commentsLoadingMore = false;
       _resetPager();
     });
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
@@ -347,7 +451,7 @@ class _ReaderPageState extends State<ReaderPage> {
     if (prefs.readingDirection.isPaged) {
       final c = _pageController;
       if (c == null || !c.hasClients) return;
-      final target = (_current + delta).clamp(0, _pages.length - 1);
+      final target = (_current + delta).clamp(0, _itemCount - 1);
       if (target == _current) return;
       if (prefs.disablePageTransitionAnimation) {
         c.jumpToPage(target);
@@ -495,7 +599,10 @@ class _ReaderPageState extends State<ReaderPage> {
       final m = _now.minute.toString().padLeft(2, '0');
       parts.add('$h:$m');
     }
-    if (p.showProgress) parts.add('${_current + 1}/${_pages.length}');
+    if (p.showProgress) {
+      final idx = _current >= _pages.length ? _pages.length - 1 : _current;
+      parts.add('${idx + 1}/${_pages.length}');
+    }
     if (p.showBattery && _battery != null) parts.add('$_battery%');
     if (parts.isEmpty) return const SizedBox.shrink();
     return Container(
@@ -612,29 +719,55 @@ class _ReaderPageState extends State<ReaderPage> {
       return ListView.builder(
         controller: _scrollController,
         padding: EdgeInsets.zero,
-        itemCount: _pages.length,
-        itemBuilder: (ctx, i) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _handleTap(d, p),
-          child: _PageImage(page: _pages[i], prefs: p),
-        ),
+        itemCount: _itemCount,
+        itemBuilder: (ctx, i) {
+          if (i >= _pages.length) {
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (d) => _handleTap(d, p),
+              child: _commentsTail(),
+            );
+          }
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) => _handleTap(d, p),
+            child: _PageImage(page: _pages[i], prefs: p),
+          );
+        },
       );
     }
     _pageController ??= PageController(initialPage: _current);
     return PageView.builder(
       controller: _pageController,
       reverse: p.readingDirection == ReaderReadingDirection.rightToLeft,
-      itemCount: _pages.length,
+      itemCount: _itemCount,
       onPageChanged: (i) {
         setState(() => _current = i);
         _saveProgress(i);
         _precacheAround(i);
       },
-      itemBuilder: (ctx, i) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (d) => _handleTap(d, p),
-        child: _PageImage(page: _pages[i], prefs: p),
-      ),
+      itemBuilder: (ctx, i) {
+        if (i >= _pages.length) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) => _handleTap(d, p),
+            child: SingleChildScrollView(
+              key: const ValueKey('reader-comments-scroll'),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: MediaQuery.sizeOf(context).height,
+                ),
+                child: _commentsTail(),
+              ),
+            ),
+          );
+        }
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (d) => _handleTap(d, p),
+          child: _PageImage(page: _pages[i], prefs: p),
+        );
+      },
     );
   }
 

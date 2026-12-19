@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../models.dart';
 import 'comic_source.dart';
+import 'comment_parser.dart';
 import 'http.dart';
 import 'site/copymanga_site_client.dart';
 import 'site/copy_directory.dart';
@@ -10,6 +11,7 @@ import 'site/site_hosts.dart';
 import 'site/site_html.dart';
 import 'site/site_parsing.dart';
 import 'source_config.dart';
+import 'source_fingerprint.dart';
 
 /// 拷贝漫画「网页通道」数据源：以纯 HTTP 访问网页站。
 ///
@@ -475,6 +477,61 @@ class CopymangaSiteSource extends ComicSource {
       for (var i = 0; i < rd.images.length; i++)
         PageImage(index: i, url: rd.images[i]),
     ];
+  }
+
+  /// 章节评论：网页版的章节 id 与接口版一致，直接读同一套 `/api/v3/roasts`。
+  /// 优先用当前站点对应的 `api.{域名}`，不可用时退回内置接口节点。
+  @override
+  Future<ChapterCommentFeed?> comments(
+    Comic comic,
+    Chapter chapter, {
+    int offset = 0,
+    int limit = 10,
+  }) async {
+    final cid = chapter.cid.trim();
+    if (cid.isEmpty) return null;
+    final off = offset < 0 ? 0 : offset;
+    final siteBase = _activeHost.replaceFirst(RegExp(r'/+$'), '');
+    final siteHost = SourceConfig.hostOf(siteBase).toLowerCase();
+    final bare = siteHost.startsWith('www.') ? siteHost.substring(4) : siteHost;
+    final candidates = <String>{
+      if (bare.isNotEmpty) 'https://api.$bare',
+      'https://api.copy-manga.com',
+      'https://api.copy2000.online',
+    }.toList();
+    final headers = <String, String>{
+      'User-Agent': browserUa,
+      'Accept': 'application/json',
+      'platform': '2',
+      'Origin': siteBase,
+      'Referer': '$siteBase/',
+    };
+    Object? lastError;
+    for (final host in candidates) {
+      try {
+        final url =
+            '$host/api/v3/roasts?chapter_id=${Uri.encodeQueryComponent(cid)}'
+            '&limit=${limit.clamp(1, 30)}&offset=$off&_update=true&platform=2';
+        final r = await httpGet(
+          url,
+          headers: headers,
+          timeout: const Duration(seconds: 8),
+        );
+        final env = SourceFingerprint.parseEnvelope(r.body);
+        if (!env.ok || env.root == null) {
+          lastError = SourceException(env.reason);
+          continue;
+        }
+        return parseChapterCommentFeed(env.root!, offset: off);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw SourceException(
+      lastError is SourceException
+          ? lastError.message
+          : (lastError == null ? '评论加载失败' : describeError(lastError)),
+    );
   }
 
   @override

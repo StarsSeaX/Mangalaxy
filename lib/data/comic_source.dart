@@ -99,6 +99,14 @@ abstract class ComicSource {
   /// 某一话的页图列表，按阅读顺序排列。
   Future<List<PageImage>> pages(Comic comic, Chapter chapter);
 
+  /// 某一话的读者评论（分页）。返回 null 表示当前数据源不提供评论，阅读器不展示评论区。
+  Future<ChapterCommentFeed?> comments(
+    Comic comic,
+    Chapter chapter, {
+    int offset = 0,
+    int limit = 10,
+  }) async => null;
+
   /// 图片请求需要的额外请求头；null 表示这张图不归我管。
   Map<String, String>? imageHeaders(String url) => null;
 

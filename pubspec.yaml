@@ -2,7 +2,7 @@ name: mangaku
 description: "Mangalaxy —— 支持多数据源的 Android 漫画阅读器"
 publish_to: 'none'
 
-version: 1.1.0+32
+version: 1.2.0+33
 
 environment:
   sdk: ^3.14.0

@@ -40,57 +40,63 @@ class Comic {
 
   /// 复制一份并绑定数据源（书架 / 浏览历史用）。
   Comic withSource(String sourceId, {String sourceName = ''}) => Comic(
-        pw: pw,
-        name: name,
-        cover: cover,
-        author: author,
-        sourceId: sourceId,
-        sourceName: sourceName,
-        authorKeys: authorKeys,
-        popular: popular,
-        brief: brief,
-        status: status,
-        tags: tags,
-        year: year,
-      );
+    pw: pw,
+    name: name,
+    cover: cover,
+    author: author,
+    sourceId: sourceId,
+    sourceName: sourceName,
+    authorKeys: authorKeys,
+    popular: popular,
+    brief: brief,
+    status: status,
+    tags: tags,
+    year: year,
+  );
 
   Map<String, dynamic> toJson() => {
-        'pw': pw,
-        'name': name,
-        'cover': cover,
-        'author': author,
-        'sourceId': sourceId,
-        'sourceName': sourceName,
-        'authorKeys': authorKeys,
-        'popular': popular,
-        'brief': brief,
-        'status': status,
-        'tags': tags,
-        'year': year,
-      };
+    'pw': pw,
+    'name': name,
+    'cover': cover,
+    'author': author,
+    'sourceId': sourceId,
+    'sourceName': sourceName,
+    'authorKeys': authorKeys,
+    'popular': popular,
+    'brief': brief,
+    'status': status,
+    'tags': tags,
+    'year': year,
+  };
 
   factory Comic.fromJson(Map<String, dynamic> o) => Comic(
-        pw: '${o['pw'] ?? ''}',
-        name: '${o['name'] ?? ''}',
-        cover: '${o['cover'] ?? ''}',
-        author: '${o['author'] ?? ''}',
-        sourceId: '${o['sourceId'] ?? ''}',
-        sourceName: '${o['sourceName'] ?? ''}',
-        authorKeys: (o['authorKeys'] is List)
-            ? (o['authorKeys'] as List).map((e) => '$e').toList()
-            : const [],
-        popular: _asInt(o['popular']),
-        brief: '${o['brief'] ?? ''}',
-        status: '${o['status'] ?? ''}',
-        tags: (o['tags'] is List)
-            ? (o['tags'] as List).map((e) => '$e').where((e) => e.isNotEmpty).toList()
-            : const [],
-        year: _asInt(o['year']),
-      );
+    pw: '${o['pw'] ?? ''}',
+    name: '${o['name'] ?? ''}',
+    cover: '${o['cover'] ?? ''}',
+    author: '${o['author'] ?? ''}',
+    sourceId: '${o['sourceId'] ?? ''}',
+    sourceName: '${o['sourceName'] ?? ''}',
+    authorKeys: (o['authorKeys'] is List)
+        ? (o['authorKeys'] as List).map((e) => '$e').toList()
+        : const [],
+    popular: _asInt(o['popular']),
+    brief: '${o['brief'] ?? ''}',
+    status: '${o['status'] ?? ''}',
+    tags: (o['tags'] is List)
+        ? (o['tags'] as List)
+              .map((e) => '$e')
+              .where((e) => e.isNotEmpty)
+              .toList()
+        : const [],
+    year: _asInt(o['year']),
+  );
 
   @override
   bool operator ==(Object other) =>
-      other is Comic && other.pw == pw && other.name == name && other.cover == cover;
+      other is Comic &&
+      other.pw == pw &&
+      other.name == name &&
+      other.cover == cover;
 
   @override
   int get hashCode => Object.hash(pw, name, cover);
@@ -116,22 +122,22 @@ class Chapter {
   });
 
   Map<String, dynamic> toJson() => {
-        'cid': cid,
-        'name': name,
-        'volume': volume,
-        'number': number,
-        'lang': lang,
-        'pages': pages,
-      };
+    'cid': cid,
+    'name': name,
+    'volume': volume,
+    'number': number,
+    'lang': lang,
+    'pages': pages,
+  };
 
   factory Chapter.fromJson(Map<String, dynamic> o) => Chapter(
-        cid: '${o['cid'] ?? ''}',
-        name: '${o['name'] ?? ''}',
-        volume: '${o['volume'] ?? ''}',
-        number: '${o['number'] ?? ''}',
-        lang: '${o['lang'] ?? ''}',
-        pages: _asInt(o['pages']),
-      );
+    cid: '${o['cid'] ?? ''}',
+    name: '${o['name'] ?? ''}',
+    volume: '${o['volume'] ?? ''}',
+    number: '${o['number'] ?? ''}',
+    lang: '${o['lang'] ?? ''}',
+    pages: _asInt(o['pages']),
+  );
 }
 
 class PageImage {
@@ -159,11 +165,11 @@ class RecentEntry {
   });
 
   Map<String, dynamic> toJson() => {
-        'comic': comic.toJson(),
-        'chapter': chapter.toJson(),
-        'page': page,
-        'updatedAt': updatedAt,
-      };
+    'comic': comic.toJson(),
+    'chapter': chapter.toJson(),
+    'page': page,
+    'updatedAt': updatedAt,
+  };
 
   static RecentEntry? fromJson(dynamic raw) {
     if (raw is! Map) return null;
@@ -213,6 +219,52 @@ class ChapterList {
   const ChapterList({this.items = const [], this.note = '', this.lang = ''});
 }
 
+/// 章节读者评论（来源各数据源；不提供评论的源不会返回它）。
+class ChapterComment {
+  final String id;
+  final String userName;
+  final String message;
+  final String avatarUrl;
+  final String createdAt;
+
+  const ChapterComment({
+    required this.id,
+    required this.message,
+    this.userName = '',
+    this.avatarUrl = '',
+    this.createdAt = '',
+  });
+
+  /// 去重标识：优先评论 id，没有 id 时用头像 + 内容。
+  String get identity => id.isNotEmpty ? id : '$avatarUrl\u0001$message';
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'userName': userName,
+    'message': message,
+    'avatarUrl': avatarUrl,
+    'createdAt': createdAt,
+  };
+
+  factory ChapterComment.fromJson(Map<String, dynamic> o) => ChapterComment(
+    id: '${o['id'] ?? ''}',
+    userName: '${o['userName'] ?? ''}',
+    message: '${o['message'] ?? ''}',
+    avatarUrl: '${o['avatarUrl'] ?? ''}',
+    createdAt: '${o['createdAt'] ?? ''}',
+  );
+}
+
+/// 某一话的评论分页：`total` 为评论总数，`comments` 为本页条目。
+class ChapterCommentFeed {
+  final int total;
+  final List<ChapterComment> comments;
+
+  const ChapterCommentFeed({required this.total, this.comments = const []});
+
+  bool get isEmpty => comments.isEmpty;
+}
+
 /// 搜索类型：按作品名或按作者名搜索。
 enum SearchType {
   title('作品名'),
@@ -244,13 +296,43 @@ enum RankBoard {
   week('周榜', period: RankPeriod.week, hint: '最近7天'),
   month('月榜', period: RankPeriod.month, hint: '最近30天'),
   total('总榜单', period: RankPeriod.total),
-  maleDay('日榜', period: RankPeriod.day, hint: '上升最快', audience: RankAudience.male),
-  maleWeek('周榜', period: RankPeriod.week, hint: '最近7天', audience: RankAudience.male),
-  maleMonth('月榜', period: RankPeriod.month, hint: '最近30天', audience: RankAudience.male),
+  maleDay(
+    '日榜',
+    period: RankPeriod.day,
+    hint: '上升最快',
+    audience: RankAudience.male,
+  ),
+  maleWeek(
+    '周榜',
+    period: RankPeriod.week,
+    hint: '最近7天',
+    audience: RankAudience.male,
+  ),
+  maleMonth(
+    '月榜',
+    period: RankPeriod.month,
+    hint: '最近30天',
+    audience: RankAudience.male,
+  ),
   maleTotal('总榜单', period: RankPeriod.total, audience: RankAudience.male),
-  femaleDay('日榜', period: RankPeriod.day, hint: '上升最快', audience: RankAudience.female),
-  femaleWeek('周榜', period: RankPeriod.week, hint: '最近7天', audience: RankAudience.female),
-  femaleMonth('月榜', period: RankPeriod.month, hint: '最近30天', audience: RankAudience.female),
+  femaleDay(
+    '日榜',
+    period: RankPeriod.day,
+    hint: '上升最快',
+    audience: RankAudience.female,
+  ),
+  femaleWeek(
+    '周榜',
+    period: RankPeriod.week,
+    hint: '最近7天',
+    audience: RankAudience.female,
+  ),
+  femaleMonth(
+    '月榜',
+    period: RankPeriod.month,
+    hint: '最近30天',
+    audience: RankAudience.female,
+  ),
   femaleTotal('总榜单', period: RankPeriod.total, audience: RankAudience.female),
   popular('人气榜'),
   rating('评分榜'),
@@ -263,7 +345,12 @@ enum RankBoard {
   final RankPeriod period;
   final RankAudience? audience;
 
-  const RankBoard(this.label, {this.period = RankPeriod.other, this.hint = '', this.audience});
+  const RankBoard(
+    this.label, {
+    this.period = RankPeriod.other,
+    this.hint = '',
+    this.audience,
+  });
 
   /// 榜单选择面板上显示的完整名字。
   String get chipLabel => hint.isEmpty ? label : '$label($hint)';
@@ -376,30 +463,31 @@ class FilterCatalog {
 
   const FilterCatalog({this.groups = const [], this.defaults = const {}});
 
-  bool get isEmpty => groups.every((g) => g.options.isEmpty || g.key == 'ordering');
+  bool get isEmpty =>
+      groups.every((g) => g.options.isEmpty || g.key == 'ordering');
 }
 
 /// 章节语言的人类可读名。
 String langName(String code) => switch (code) {
-      'zh' || 'zh-hk' || 'zh-tw' => '中文',
-      'en' => '英文',
-      'ja' => '日文',
-      'ko' => '韩文',
-      'es' || 'es-la' => '西班牙文',
-      'fr' => '法文',
-      'ru' => '俄文',
-      'pt-br' => '葡萄牙文',
-      _ => code.isEmpty ? '未知' : code,
-    };
+  'zh' || 'zh-hk' || 'zh-tw' => '中文',
+  'en' => '英文',
+  'ja' => '日文',
+  'ko' => '韩文',
+  'es' || 'es-la' => '西班牙文',
+  'fr' => '法文',
+  'ru' => '俄文',
+  'pt-br' => '葡萄牙文',
+  _ => code.isEmpty ? '未知' : code,
+};
 
 /// 把 MangaDex 的英文 status 转成中文。
 String statusName(String raw) => switch (raw.toLowerCase()) {
-      'ongoing' => '连载中',
-      'completed' => '已完结',
-      'hiatus' => '休载',
-      'cancelled' => '停止连载',
-      _ => raw,
-    };
+  'ongoing' => '连载中',
+  'completed' => '已完结',
+  'hiatus' => '休载',
+  'cancelled' => '停止连载',
+  _ => raw,
+};
 
 int _asInt(Object? v) {
   if (v is int) return v;
