@@ -1,8 +1,61 @@
-# Mangalaxy
+<div align="center">
+  <img src="docs/screenshots/mascot.png" width="120" alt="Mangalaxy 吉祥物" />
+  <h1>Mangalaxy</h1>
+  <p>基于 Flutter 开发的 Android 漫画阅读器 · 多数据源聚合 · 纯净阅读体验</p>
+  <p>
+    <a href="https://github.com/StarsSeaX/Mangalaxy/releases/latest"><img src="https://img.shields.io/github/v/release/StarsSeaX/Mangalaxy?style=flat-square&color=7b8cff&label=release" alt="最新版本"></a>
+    <img src="https://img.shields.io/badge/Android-7.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+">
+    <img src="https://img.shields.io/badge/Flutter-3.50%2B-54c5f8?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50+">
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/StarsSeaX/Mangalaxy?style=flat-square&color=7b8cff" alt="MIT License"></a>
+  </p>
+</div>
+
+---
 
 Mangalaxy 是一个基于 Flutter 开发的 Android 漫画阅读器，采用多数据源架构：内置「拷贝漫画」接口与网页两种通道以及 MangaDex 源，也支持导入和自定义数据源。
 
 项目以 [MIT](LICENSE) 协议开源，欢迎提交 Issue 与 Pull Request。
+
+## 界面预览
+
+> 以下为 v1.2.0 真机截图，点击可查看原图。
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/discover.jpg" width="215" alt="发现页" /><br/>
+      <b>发现</b><br/>
+      <sub>搜索、搜索历史、推荐与题材 / 分类筛选</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/search.jpg" width="215" alt="搜索页" /><br/>
+      <b>搜索</b><br/>
+      <sub>按作品名 / 作者名检索，支持中文与语言筛选</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/ranking.jpg" width="215" alt="排行榜" /><br/>
+      <b>排行榜</b><br/>
+      <sub>男频 / 女频 × 日榜 / 周榜 / 月榜 / 总榜</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/shelf.jpg" width="215" alt="书架" /><br/>
+      <b>书架</b><br/>
+      <sub>3D 书架、网格、列表三种视图，支持状态筛选与继续阅读</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/reader.jpg" width="215" alt="阅读页与章末评论" /><br/>
+      <b>阅读与读者评论</b><br/>
+      <sub>多种阅读方向，每话末尾展示来自漫画源的读者评论</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/reader-settings.jpg" width="215" alt="阅读设置" /><br/>
+      <b>阅读设置</b><br/>
+      <sub>方向、缩放、开页位置、自动翻页与显示项，打开即生效</sub>
+    </td>
+  </tr>
+</table>
 
 ## 功能特性
 
@@ -88,6 +141,8 @@ lib/
   ui/                          各页面与通用组件
 android/                       Android 原生工程（MethodChannel）
 examples/                      示例源配置
+docs/screenshots/              README 界面预览截图与吉祥物图标
+docs/social-preview.jpg        GitHub 仓库社交预览图
 test/                          单元测试与组件测试
 ```
 
