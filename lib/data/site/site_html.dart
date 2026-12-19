@@ -30,7 +30,8 @@ class SiteHtml {
     'enable javascript and cookies to continue',
   ];
 
-  static String cleanText(Object? value) => (value?.toString() ?? '').replaceAll(_ws, ' ').trim();
+  static String cleanText(Object? value) =>
+      (value?.toString() ?? '').replaceAll(_ws, ' ').trim();
 
   // ---------------- 页面脚本 / 隐藏域 ----------------
 
@@ -42,7 +43,9 @@ class SiteHtml {
   /// 站点首页指纹：防 DNS 劫持 / 运营商假站 / 空壳 200。三条必须同时出现。
   static bool looksLikeSiteHome(String html) {
     final s = html.toLowerCase();
-    return s.contains('content-box') && s.contains('swiperlist') && s.contains('comicrank');
+    return s.contains('content-box') &&
+        s.contains('swiperlist') &&
+        s.contains('comicrank');
   }
 
   /// 响应是不是 Cloudflare 一类的浏览器挑战页。
@@ -59,9 +62,16 @@ class SiteHtml {
         .replaceAll(RegExp(r'</script>', caseSensitive: false), '\n;');
     final name = RegExp.escape(variableName);
     final patterns = [
-      RegExp('(?:^|[;\\s])(?:var|let|const)\\s+$name\\s*=\\s*',
-          caseSensitive: false, multiLine: true),
-      RegExp('(?:^|[;\\s])window\\.$name\\s*=\\s*', caseSensitive: false, multiLine: true),
+      RegExp(
+        '(?:^|[;\\s])(?:var|let|const)\\s+$name\\s*=\\s*',
+        caseSensitive: false,
+        multiLine: true,
+      ),
+      RegExp(
+        '(?:^|[;\\s])window\\.$name\\s*=\\s*',
+        caseSensitive: false,
+        multiLine: true,
+      ),
     ];
     for (final p in patterns) {
       final m = p.firstMatch(source);
@@ -120,16 +130,26 @@ class SiteHtml {
     return null;
   }
 
-  static bool _isJsSpace(int c) => c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C;
+  static bool _isJsSpace(int c) =>
+      c == 0x20 ||
+      c == 0x09 ||
+      c == 0x0A ||
+      c == 0x0D ||
+      c == 0x0B ||
+      c == 0x0C;
 
   /// 简单属性表解析，键小写；用于隐藏域取值。
   static Map<String, String> parseAttributes(String tagText) {
     final out = <String, String>{};
-    final re = RegExp(r'''([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))''');
+    final re = RegExp(
+      r'''([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))''',
+    );
     for (final m in re.allMatches(tagText)) {
       final key = m.group(1)!.toLowerCase();
       if (out.containsKey(key)) continue;
-      final raw = (m.group(2) ?? '').ifEmpty(() => (m.group(3) ?? '').ifEmpty(() => m.group(4) ?? ''));
+      final raw = (m.group(2) ?? '').ifEmpty(
+        () => (m.group(3) ?? '').ifEmpty(() => m.group(4) ?? ''),
+      );
       out[key] = _unescapeEntities(raw);
     }
     return out;
@@ -180,7 +200,9 @@ class SiteHtml {
   static String resolveUrl(String raw, String base) {
     final r = raw.trim();
     if (r.isEmpty) return '';
-    if (r.toLowerCase().startsWith('http://') || r.toLowerCase().startsWith('https://')) return r;
+    if (r.toLowerCase().startsWith('http://') ||
+        r.toLowerCase().startsWith('https://'))
+      return r;
     final b = Uri.tryParse(base.trim());
     if (b == null || b.host.isEmpty) return '';
     try {
@@ -201,7 +223,9 @@ class SiteHtml {
     const marker = '/comic/';
     final idx = path.indexOf(marker);
     if (idx < 0) return '';
-    final rest = path.substring(idx + marker.length).replaceAll(RegExp(r'^/+|/+$'), '');
+    final rest = path
+        .substring(idx + marker.length)
+        .replaceAll(RegExp(r'^/+|/+$'), '');
     return rest.split('/').first;
   }
 
@@ -210,7 +234,9 @@ class SiteHtml {
     const marker = '/chapter/';
     final idx = path.indexOf(marker);
     if (idx < 0) return '';
-    final rest = path.substring(idx + marker.length).replaceAll(RegExp(r'^/+|/+$'), '');
+    final rest = path
+        .substring(idx + marker.length)
+        .replaceAll(RegExp(r'^/+|/+$'), '');
     return rest.split('/').first;
   }
 
@@ -262,7 +288,10 @@ class SiteHtml {
     return null;
   }
 
-  static dom.Element? _closestByClasses(dom.Element start, List<String> classes) {
+  static dom.Element? _closestByClasses(
+    dom.Element start,
+    List<String> classes,
+  ) {
     for (final c in classes) {
       final hit = _closestByClass(start, c);
       if (hit != null) return hit;
@@ -271,7 +300,10 @@ class SiteHtml {
   }
 
   static Iterable<dom.Element> _anchorsWith(dynamic root, String fragment) {
-    return _qsa(root, 'a').where((a) => (a.attributes['href'] ?? '').contains(fragment));
+    return _qsa(
+      root,
+      'a',
+    ).where((a) => (a.attributes['href'] ?? '').contains(fragment));
   }
 
   static String _imgSrc(dom.Element? img, String baseUrl) {
@@ -316,7 +348,9 @@ class SiteHtml {
     final doc = _parse(html);
     if (doc == null) return const [];
     String raw = '';
-    for (final el in _qsa(doc, '[list]').followedBy(_qsa(doc, 'div').where((e) => e.attributes.containsKey('list')))) {
+    for (final el in _qsa(doc, '[list]').followedBy(
+      _qsa(doc, 'div').where((e) => e.attributes.containsKey('list')),
+    )) {
       final v = (el.attributes['list'] ?? '').trim();
       if (v.isNotEmpty) {
         raw = v;
@@ -337,7 +371,8 @@ class SiteHtml {
     return out;
   }
 
-  static String _unescapeEmbedded(String raw) => raw.replaceAll(r"\'", "'").replaceAll('\\\\', '\\');
+  static String _unescapeEmbedded(String raw) =>
+      raw.replaceAll(r"\'", "'").replaceAll('\\\\', '\\');
 
   static final RegExp _embeddedItemRe = RegExp(
     r"""'path_word'\s*:\s*'((?:\\.|[^'\\])*)'\s*,\s*'name'\s*:\s*'((?:\\.|[^'\\])*)'\s*,\s*'cover'\s*:\s*'((?:\\.|[^'\\])*)'(?:\s*,\s*'status'\s*:\s*-?\d+)?(?:\s*,\s*'author'\s*:\s*\[\s*\{\s*'name'\s*:\s*'((?:\\.|[^'\\])*)')?""",
@@ -360,7 +395,8 @@ class SiteHtml {
   }
 
   static SiteCard _cardOf(dom.Element anchor, String baseUrl, String slug) {
-    final container = _closestByClasses(anchor, const [
+    final container =
+        _closestByClasses(anchor, const [
           'exemptComic_Item',
           'dailyRecommendation-box',
           'col-auto',
@@ -372,7 +408,12 @@ class SiteHtml {
     String title = '';
     final titleEl = _qs(container, '[title]');
     if (titleEl != null) title = cleanText(titleEl.attributes['title']);
-    for (final cls in const ['edit-txt', 'twoLines', 'dailyRecommendation-txt', 'threeLines']) {
+    for (final cls in const [
+      'edit-txt',
+      'twoLines',
+      'dailyRecommendation-txt',
+      'threeLines',
+    ]) {
       if (title.isNotEmpty) break;
       title = cleanText(_qs(container, '.$cls')?.text);
     }
@@ -387,13 +428,54 @@ class SiteHtml {
     }
     var author = authors.join(' / ');
     if (author.isEmpty) {
-      var textAuthor = cleanText(_qs(container, '.exemptComicItem-txt-span')?.text);
+      var textAuthor = cleanText(
+        _qs(container, '.exemptComicItem-txt-span')?.text,
+      );
       for (final prefix in const ['作者：', '作者:']) {
-        if (textAuthor.startsWith(prefix)) textAuthor = textAuthor.substring(prefix.length);
+        if (textAuthor.startsWith(prefix))
+          textAuthor = textAuthor.substring(prefix.length);
       }
       author = textAuthor.trim();
     }
     return SiteCard(slug: slug, title: title, cover: cover, author: author);
+  }
+
+  /// 作者主页（`/author/{key}/comics?offset=&limit=`）的作品卡片。
+  /// 这是站内精确作者索引，避免 `/search?q_type=author` 把名字相近的其他作者也带进来。
+  static List<SiteCard> parseAuthorCards(String html, String baseUrl) {
+    final doc = _parse(html);
+    if (doc == null) return const [];
+    final out = <SiteCard>[];
+    final seen = <String>{};
+    for (final card in _qsa(doc, '.correlationItem')) {
+      final anchors = _anchorsWith(card, '/comic/');
+      if (anchors.isEmpty) continue;
+      final href = resolveUrl(anchors.first.attributes['href'] ?? '', baseUrl);
+      final slug = slugFromHref(href);
+      final titleEl = _qs(card, '.twoLines');
+      var title = cleanText(titleEl?.attributes['title']);
+      if (title.isEmpty) title = cleanText(titleEl?.text);
+      if (title.isEmpty) title = cleanText(_qs(card, 'img')?.attributes['alt']);
+      if (slug.isEmpty || title.isEmpty || !seen.add(slug)) continue;
+      final cover = _imgSrc(_qs(card, 'img'), baseUrl);
+      final names = <String>[];
+      final authorBox = _qs(card, '.correlationItem-txt-span');
+      if (authorBox != null) {
+        for (final a in _qsa(authorBox, 'a')) {
+          final name = cleanText(a.text);
+          if (name.isNotEmpty && !names.contains(name)) names.add(name);
+        }
+      }
+      out.add(
+        SiteCard(
+          slug: slug,
+          title: title,
+          cover: cover,
+          author: names.join(' / '),
+        ),
+      );
+    }
+    return out;
   }
 
   /// 排行页（`/rank`）的卡片：`.ranking-all-box`。
@@ -419,7 +501,8 @@ class SiteHtml {
       if (title.isEmpty) title = cleanText(titleEl?.text);
       if (slug.isEmpty || title.isEmpty || !seen.add(href)) continue;
 
-      final rank = int.tryParse(cleanText(_qs(card, '.ranking-all-icon')?.text)) ?? 0;
+      final rank =
+          int.tryParse(cleanText(_qs(card, '.ranking-all-icon')?.text)) ?? 0;
 
       final names = <String>[];
       final keys = <String>[];
@@ -429,7 +512,8 @@ class SiteHtml {
         for (final a in _qsa(authorBox, 'a')) {
           final name = cleanText(a.text);
           if (name.isNotEmpty && !names.contains(name)) names.add(name);
-          final m = RegExp(r'/author/([^/?#]+)/comics').firstMatch(a.attributes['href'] ?? '');
+          final m = RegExp(r'/author/([^/?#]+)/comics')
+              .firstMatch(a.attributes['href'] ?? '');
           if (m != null) {
             var key = m.group(1)!;
             try {
@@ -438,7 +522,8 @@ class SiteHtml {
             if (key.isNotEmpty) keys.add(key);
           }
         }
-        final total = RegExp(r'等\s*(\d+)\s*位').firstMatch(cleanText(authorBox.text));
+        final total = RegExp(r'等\s*(\d+)\s*位')
+            .firstMatch(cleanText(authorBox.text));
         authorCount = int.tryParse(total?.group(1) ?? '') ?? names.length;
       }
       final author = names.join(' / ');
@@ -458,14 +543,21 @@ class SiteHtml {
       }
 
       final cover = _imgSrc(_qs(card, 'img'), baseUrl);
-      out.add(SiteRankEntry(
-        card: SiteCard(slug: slug, title: title, cover: cover, author: author),
-        rank: rank,
-        trend: trend,
-        popular: popular,
-        authorCount: authorCount,
-        authorKeys: keys,
-      ));
+      out.add(
+        SiteRankEntry(
+          card: SiteCard(
+            slug: slug,
+            title: title,
+            cover: cover,
+            author: author,
+          ),
+          rank: rank,
+          trend: trend,
+          popular: popular,
+          authorCount: authorCount,
+          authorKeys: keys,
+        ),
+      );
     }
     return out;
   }
@@ -493,7 +585,12 @@ class SiteHtml {
   static FilterCatalog parseFilterCatalog(String html) {
     final doc = _parse(html);
     if (doc == null) return const FilterCatalog();
-    const labels = {'theme': '题材', 'region': '分类', 'status': '状态', 'ordering': '排序'};
+    const labels = {
+      'theme': '题材',
+      'region': '分类',
+      'status': '状态',
+      'ordering': '排序',
+    };
     final found = <String, List<FilterOption>>{};
     for (final dl in _qsa(doc, 'dl.classify-txt-all')) {
       final dt = cleanText(_qs(dl, 'dt')?.text);
@@ -542,15 +639,19 @@ class SiteHtml {
     for (final key in const ['theme', 'region', 'status', 'ordering']) {
       final options = found[key];
       if (options == null || options.isEmpty) continue;
-      groups.add(FilterGroup(
-        key: key,
-        label: labels[key]!,
-        options: options,
-        allowEmpty: key != 'ordering',
-      ));
+      groups.add(
+        FilterGroup(
+          key: key,
+          label: labels[key]!,
+          options: options,
+          allowEmpty: key != 'ordering',
+        ),
+      );
       if (key == 'ordering') {
         final hasLatest = options.any((o) => o.value == '-datetime_updated');
-        defaults['ordering'] = hasLatest ? '-datetime_updated' : options.first.value;
+        defaults['ordering'] = hasLatest
+            ? '-datetime_updated'
+            : options.first.value;
       }
     }
     return FilterCatalog(groups: groups, defaults: defaults);
@@ -569,7 +670,10 @@ class SiteHtml {
       if (box.localName == 'a' && box.attributes.containsKey('href')) {
         a = box;
       } else {
-        final anchors = _qsa(box, 'a').where((e) => e.attributes.containsKey('href'));
+        final anchors = _qsa(
+          box,
+          'a',
+        ).where((e) => e.attributes.containsKey('href'));
         if (anchors.isNotEmpty) a = anchors.first;
       }
       if (a != null) {
@@ -581,7 +685,11 @@ class SiteHtml {
 
   // ---------------- DOM：详情页 / 阅读页 ----------------
 
-  static SiteDetailPage parseDetailPage(String html, String baseUrl, [String fallbackSlug = '']) {
+  static SiteDetailPage parseDetailPage(
+    String html,
+    String baseUrl, [
+    String fallbackSlug = '',
+  ]) {
     final doc = _parse(html);
     var author = '';
     final infoRows = _qsa(doc, '.comicParticulars-title-right li');

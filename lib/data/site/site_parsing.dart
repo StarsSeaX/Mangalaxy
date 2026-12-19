@@ -9,7 +9,16 @@ class SiteCard {
   final String cover;
   final String author;
 
-  const SiteCard({required this.slug, required this.title, this.cover = '', this.author = ''});
+  /// 与 [author]（` / ` 分隔）对应的作者标识，网页列表接口有提供时填充。
+  final List<String> authorKeys;
+
+  const SiteCard({
+    required this.slug,
+    required this.title,
+    this.cover = '',
+    this.author = '',
+    this.authorKeys = const [],
+  });
 }
 
 /// 排行页（`/rank`）的一条：卡片 + 名次 / 升降 / 热度 / 作者信息。
@@ -106,27 +115,42 @@ String _clean(Object? v) => SiteHtml.cleanText(v == null ? '' : '$v');
 
 String _str(Map o, String key) => _clean(o[key]);
 
-String _authorText(Object? el) {
+({String text, List<String> keys}) _authorInfo(Object? el) {
+  final names = <String>[];
+  final keys = <String>[];
   if (el is List) {
-    final names = <String>[];
     for (final item in el) {
-      String raw = '';
-      if (item is Map) raw = '${item['name'] ?? ''}';
-      if (item is String) raw = item;
+      var raw = '';
+      var key = '';
+      if (item is Map) {
+        raw = '${item['name'] ?? ''}';
+        key = _clean(item['path_word'] ?? item['pathWord']);
+      } else if (item is String) {
+        raw = item;
+      }
       final c = _clean(raw);
-      if (c.isNotEmpty) names.add(c);
+      if (c.isEmpty) continue;
+      names.add(c);
+      keys.add(key);
     }
-    return names.join(' / ');
+  } else if (el is String) {
+    final c = _clean(el);
+    if (c.isNotEmpty) {
+      names.add(c);
+      keys.add('');
+    }
   }
-  if (el is String) return _clean(el);
-  return '';
+  return (text: names.join(' / '), keys: keys);
 }
 
 /// 搜索结果 JSON、章节/页图密文解出来的 JSON 的解析 —— 全部是纯函数。
 class SiteParsing {
   /// 搜索接口返回：`{ code, results: { list: [ { path_word, name, cover, author } ], total } }`。
   /// 返回 null 表示结构不对（调用方据此判断「路由可能已作废」）。
-  static List<SiteCard>? parseSearchItems(Map<String, dynamic> root, String origin) {
+  static List<SiteCard>? parseSearchItems(
+    Map<String, dynamic> root,
+    String origin,
+  ) {
     final results = root['results'];
     if (results is! Map) return null;
     final list = results['list'];
@@ -135,26 +159,41 @@ class SiteParsing {
     final out = <SiteCard>[];
     for (final el in list) {
       if (el is! Map) continue;
-      final slug = _clean(_firstNonEmpty([el['path_word'], el['pathWord'], el['pw']]));
+      final slug = _clean(
+        _firstNonEmpty([el['path_word'], el['pathWord'], el['pw']]),
+      );
       final title = _clean(_firstNonEmpty([el['name'], el['title']]));
       if (slug.isEmpty || title.isEmpty) continue;
-      final coverRaw = _firstNonEmpty([el['cover'], el['cover_url'], el['image']]);
-      out.add(SiteCard(
-        slug: slug,
-        title: title,
-        cover: SiteHtml.resolveUrl(_clean(coverRaw), base),
-        author: _authorText(el['author']),
-      ));
+      final coverRaw = _firstNonEmpty([
+        el['cover'],
+        el['cover_url'],
+        el['image'],
+      ]);
+      final author = _authorInfo(el['author']);
+      out.add(
+        SiteCard(
+          slug: slug,
+          title: title,
+          cover: SiteHtml.resolveUrl(_clean(coverRaw), base),
+          author: author.text,
+          authorKeys: author.keys,
+        ),
+      );
     }
     return out;
   }
 
   /// 组名归一：空 / 默認 / 默认 / default / 等于组或作品 path_word → 「全部」。
-  static String normalizeGroupName(String name, String groupPathWord, String comicSlug) {
+  static String normalizeGroupName(
+    String name,
+    String groupPathWord,
+    String comicSlug,
+  ) {
     final n = _clean(name);
     final gp = _clean(groupPathWord);
     final slug = _clean(comicSlug);
-    final defaultish = n.isEmpty ||
+    final defaultish =
+        n.isEmpty ||
         n == '默認' ||
         n == '默认' ||
         n.toLowerCase() == 'default' ||
@@ -169,8 +208,11 @@ class SiteParsing {
   static List<SiteChapter> parseChapterPayload(dynamic payload, String slug) {
     if (payload is! Map) throw const SourceException('章节目录数据格式异常（不是对象）');
     final root = Map<String, dynamic>.from(payload);
-    final build = root['build'] is Map ? Map<String, dynamic>.from(root['build'] as Map) : null;
-    final pathWord = _clean(build?['path_word'] ?? build?['pathWord']).ifEmpty(() => _clean(slug));
+    final build = root['build'] is Map
+        ? Map<String, dynamic>.from(root['build'] as Map)
+        : null;
+    final pathWord = _clean(build?['path_word'] ?? build?['pathWord'])
+        .ifEmpty(() => _clean(slug));
     final typeLabels = <String, String>{'1': '话', '2': '卷', '3': '番外篇'};
     final typeRaw = build?['type'];
     if (typeRaw is List) {
@@ -193,7 +235,11 @@ class SiteParsing {
     for (final gi in rawGroups) {
       if (gi is! Map) continue;
       final groupPw = _firstNonEmpty([gi['path_word'], gi['pathWord']]);
-      final groupName = normalizeGroupName('${gi['name'] ?? ''}', groupPw, pathWord);
+      final groupName = normalizeGroupName(
+        '${gi['name'] ?? ''}',
+        groupPw,
+        pathWord,
+      );
       final list = gi['chapters'];
       if (list is! List) continue;
       for (final c in list) {

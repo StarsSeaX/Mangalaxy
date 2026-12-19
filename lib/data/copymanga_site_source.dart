@@ -20,9 +20,13 @@ class CopymangaSiteSource extends ComicSource {
     this.cfg, {
     Future<List<String>> Function()? directory,
     void Function()? onStaleDirectory,
-  })  : _directory = directory ??
-            (() async => cfg.builtIn ? CopyDirectory.instance.siteHosts() : const <String>[]),
-        _onStaleDirectory = onStaleDirectory ?? CopyDirectory.instance.invalidate {
+  }) : _directory =
+           directory ??
+           (() async => cfg.builtIn
+               ? CopyDirectory.instance.siteHosts()
+               : const <String>[]),
+       _onStaleDirectory =
+           onStaleDirectory ?? CopyDirectory.instance.invalidate {
     _hosts = cfg.hosts.isEmpty ? const [defaultHost] : cfg.hosts;
     _activeHost = _hosts.first;
   }
@@ -60,13 +64,13 @@ class CopymangaSiteSource extends ComicSource {
   final Map<String, CopymangaSiteClient> _clients = {};
 
   CopymangaSiteClient _clientFor(String host) => _clients.putIfAbsent(
-        host,
-        () => CopymangaSiteClient(
-          host,
-          referer: cfg.referer.isEmpty ? null : cfg.referer,
-          timeout: const Duration(seconds: 10),
-        ),
-      );
+    host,
+    () => CopymangaSiteClient(
+      host,
+      referer: cfg.referer.isEmpty ? null : cfg.referer,
+      timeout: const Duration(seconds: 10),
+    ),
+  );
 
   int get _now => DateTime.now().millisecondsSinceEpoch;
 
@@ -125,7 +129,9 @@ class CopymangaSiteSource extends ComicSource {
   }
 
   /// 依次试节点，命中后把它提到最前。最多试 3 个、总耗时不超过 20 秒、单节点不超过 12 秒。
-  Future<T> _withHosts<T>(Future<T> Function(CopymangaSiteClient client, String host) block) async {
+  Future<T> _withHosts<T>(
+    Future<T> Function(CopymangaSiteClient client, String host) block,
+  ) async {
     final ordered = _orderedHosts(await _candidateHosts());
     if (ordered.isEmpty) throw const SourceException('所有节点均不可用');
     final failedAliases = <String>{};
@@ -141,9 +147,14 @@ class CopymangaSiteSource extends ComicSource {
         return null;
       }
       final limit = math.min(_attemptTimeoutMs, remaining);
-      final hostName = SourceConfig.hostOf(host).isEmpty ? host : SourceConfig.hostOf(host);
+      final hostName = SourceConfig.hostOf(host).isEmpty
+          ? host
+          : SourceConfig.hostOf(host);
       try {
-        final value = await block(_clientFor(host), host).timeout(Duration(milliseconds: limit));
+        final value = await block(
+          _clientFor(host),
+          host,
+        ).timeout(Duration(milliseconds: limit));
         _activeHost = host;
         _activeVerified = true;
         lastError = '';
@@ -186,8 +197,40 @@ class CopymangaSiteSource extends ComicSource {
     throw last ?? const SourceException('所有节点均不可用');
   }
 
-  Comic _toComic(SiteCard card) =>
-      Comic(pw: card.slug, name: card.title, cover: card.cover, author: card.author);
+  Comic _toComic(SiteCard card) => Comic(
+    pw: card.slug,
+    name: card.title,
+    cover: card.cover,
+    author: card.author,
+    authorKeys: card.authorKeys,
+  );
+
+  /// 作者名是否与查询完全一致（按 ` / ` 拆开逐个比较，忽略大小写与多余空白）。
+  /// 站内作者搜索会把名字相近的其它作者也带出来，必须用它过滤。
+  static bool authorMatches(String authorField, String query) {
+    final q = _normalizeAuthorName(query);
+    if (q.isEmpty) return false;
+    return splitAuthors(authorField)
+        .any((name) => _normalizeAuthorName(name) == q);
+  }
+
+  static String _normalizeAuthorName(String raw) =>
+      raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  /// 作者名 → 站内作者 path_word 缓存，分页加载时避免重复解析。
+  final Map<String, String> _authorKeyCache = {};
+
+  String _keyOfAuthor(SiteCard card, String query) {
+    final names = splitAuthors(card.author);
+    final keys = card.authorKeys;
+    for (var i = 0; i < names.length; i++) {
+      if (_normalizeAuthorName(names[i]) != _normalizeAuthorName(query)) {
+        continue;
+      }
+      if (i < keys.length && keys[i].isNotEmpty) return keys[i];
+    }
+    return '';
+  }
 
   // ---------------- 探活 ----------------
 
@@ -204,7 +247,9 @@ class CopymangaSiteSource extends ComicSource {
       final remaining = deadline - _now;
       if (remaining < _minProbeLeftMs) break;
       endpoint = host;
-      final hostName = SourceConfig.hostOf(host).isEmpty ? host : SourceConfig.hostOf(host);
+      final hostName = SourceConfig.hostOf(host).isEmpty
+          ? host
+          : SourceConfig.hostOf(host);
       final client = _clientFor(host);
       final limit = math.min(remaining, _attemptProbeTimeoutMs);
       try {
@@ -251,29 +296,86 @@ class CopymangaSiteSource extends ComicSource {
   }
 
   @override
-  Future<List<Comic>> search(String query, int offset, int limit, {SearchType type = SearchType.title}) async {
+  Future<List<Comic>> search(
+    String query,
+    int offset,
+    int limit, {
+    SearchType type = SearchType.title,
+  }) async {
+    if (type == SearchType.author) {
+      return _searchByAuthor(query, offset, limit);
+    }
     final page = await _withHosts(
-      (c, _) => c.search(
-        query,
-        offset: offset,
-        limit: limit,
-        qType: type == SearchType.author ? 'author' : '',
-      ),
+      (c, _) => c.search(query, offset: offset, limit: limit, qType: ''),
     );
     return page.items.map(_toComic).toList();
   }
 
   @override
+  Future<List<Comic>> searchAuthor(
+    String author,
+    int offset,
+    int limit, {
+    String authorKey = '',
+  }) => _searchByAuthor(author, offset, limit, authorKey: authorKey);
+
+  /// 按作者搜索：优先走精确作者主页（`/author/{key}/comics`）；
+  /// 没有作者标识时先用站内搜索接口解析出 path_word；
+  /// 都拿不到时才退回站内模糊搜索并只保留同名作者的作品。
+  Future<List<Comic>> _searchByAuthor(
+    String author,
+    int offset,
+    int limit, {
+    String authorKey = '',
+  }) async {
+    final q = author.trim();
+    if (q.isEmpty) return const [];
+    var key = authorKey.trim();
+    if (key.isEmpty) key = _authorKeyCache[_normalizeAuthorName(q)] ?? '';
+    if (key.isEmpty) {
+      try {
+        final probe = await _withHosts(
+          (c, _) => c.search(q, offset: 0, limit: 30, qType: 'author'),
+        );
+        for (final card in probe.items) {
+          if (!authorMatches(card.author, q)) continue;
+          final found = _keyOfAuthor(card, q);
+          if (found.isNotEmpty) {
+            key = found;
+            break;
+          }
+        }
+      } catch (_) {
+        // 解析作者标识失败时继续走下方兜底
+      }
+      if (key.isNotEmpty) _authorKeyCache[_normalizeAuthorName(q)] = key;
+    }
+    if (key.isNotEmpty) {
+      final cards = await _withHosts(
+        (c, _) => c.authorComics(key, offset, limit),
+      );
+      return cards.map(_toComic).toList();
+    }
+    final page = await _withHosts(
+      (c, _) => c.search(q, offset: offset, limit: limit, qType: 'author'),
+    );
+    return page.items
+        .where((card) => authorMatches(card.author, q))
+        .map(_toComic)
+        .toList();
+  }
+
+  @override
   List<RankBoard> get rankBoards => const [
-        RankBoard.maleDay,
-        RankBoard.maleWeek,
-        RankBoard.maleMonth,
-        RankBoard.maleTotal,
-        RankBoard.femaleDay,
-        RankBoard.femaleWeek,
-        RankBoard.femaleMonth,
-        RankBoard.femaleTotal,
-      ];
+    RankBoard.maleDay,
+    RankBoard.maleWeek,
+    RankBoard.maleMonth,
+    RankBoard.maleTotal,
+    RankBoard.femaleDay,
+    RankBoard.femaleWeek,
+    RankBoard.femaleMonth,
+    RankBoard.femaleTotal,
+  ];
 
   @override
   Future<List<RankItem>> ranking(RankBoard board, int limit) async {
@@ -284,12 +386,14 @@ class CopymangaSiteSource extends ComicSource {
       RankPeriod.month => 'month',
       RankPeriod.total => 'total',
       _ => switch (board) {
-          RankBoard.rating => 'month',
-          RankBoard.popular => 'total',
-          _ => 'day',
-        },
+        RankBoard.rating => 'month',
+        RankBoard.popular => 'total',
+        _ => 'day',
+      },
     };
-    final entries = await _withHosts((c, _) => c.ranking(type: type, table: table));
+    final entries = await _withHosts(
+      (c, _) => c.ranking(type: type, table: table),
+    );
     final take = entries.take(math.max(1, limit)).toList();
     final out = <RankItem>[];
     for (var i = 0; i < take.length; i++) {
@@ -307,13 +411,15 @@ class CopymangaSiteSource extends ComicSource {
         RankTrend.down => -1,
         RankTrend.flat => 0,
       };
-      out.add(RankItem(
-        comic: comic,
-        sort: e.rank > 0 ? e.rank : i + 1,
-        riseSort: riseSort,
-        popular: e.popular,
-        authorCount: e.authorCount,
-      ));
+      out.add(
+        RankItem(
+          comic: comic,
+          sort: e.rank > 0 ? e.rank : i + 1,
+          riseSort: riseSort,
+          popular: e.popular,
+          authorCount: e.authorCount,
+        ),
+      );
     }
     return out;
   }
@@ -333,7 +439,11 @@ class CopymangaSiteSource extends ComicSource {
   }
 
   @override
-  Future<List<Comic>> browse(Map<String, String> filter, int offset, int limit) async {
+  Future<List<Comic>> browse(
+    Map<String, String> filter,
+    int offset,
+    int limit,
+  ) async {
     final cards = await _withHosts((c, _) => c.browse(filter, offset, limit));
     return cards.map(_toComic).toList();
   }
@@ -342,7 +452,8 @@ class CopymangaSiteSource extends ComicSource {
   Future<ChapterList> chapters(Comic comic) async {
     final d = await _withHosts((c, _) => c.detail(comic.pw));
     final items = [
-      for (final ch in d.chapters) Chapter(cid: ch.id, name: ch.name, volume: ch.group, lang: 'zh'),
+      for (final ch in d.chapters)
+        Chapter(cid: ch.id, name: ch.name, volume: ch.group, lang: 'zh'),
     ];
     final groups = d.chapters.map((ch) => ch.group).toSet();
     final note = StringBuffer();
@@ -357,10 +468,12 @@ class CopymangaSiteSource extends ComicSource {
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async {
-    final path = '/comic/${CopymangaSiteClient.enc(comic.pw)}/chapter/${CopymangaSiteClient.enc(chapter.cid)}';
+    final path =
+        '/comic/${CopymangaSiteClient.enc(comic.pw)}/chapter/${CopymangaSiteClient.enc(chapter.cid)}';
     final rd = await _withHosts((c, _) => c.reader(path));
     return [
-      for (var i = 0; i < rd.images.length; i++) PageImage(index: i, url: rd.images[i]),
+      for (var i = 0; i < rd.images.length; i++)
+        PageImage(index: i, url: rd.images[i]),
     ];
   }
 
@@ -368,7 +481,7 @@ class CopymangaSiteSource extends ComicSource {
   Map<String, String>? imageHeaders(String url) {
     if (url.trim().isEmpty) return null;
     final u = url.toLowerCase();
-    final own = [ _activeHost, ..._freshHosts, ..._hosts ].any((h) {
+    final own = [_activeHost, ..._freshHosts, ..._hosts].any((h) {
       final host = SourceConfig.hostOf(h).toLowerCase();
       return host.isNotEmpty && u.contains('://$host');
     });

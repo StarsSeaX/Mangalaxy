@@ -9,21 +9,56 @@ import 'package:mangaku/models.dart';
 void main() {
   group('SiteHtml', () {
     test('parseSearchSuffix 提取 searchc{x} 后缀', () {
-      const html = '<script>const countApi = "/api/kb/web/searchc7/comics";</script>';
+      const html =
+          '<script>const countApi = "/api/kb/web/searchc7/comics";</script>';
       expect(SiteHtml.parseSearchSuffix(html), '7');
       expect(SiteHtml.parseSearchSuffix('<html></html>'), '');
     });
 
     test('extractAssignedString 支持 var/let/const 与 window. 赋值及转义', () {
-      expect(SiteHtml.extractAssignedString("<script>var ccz = 'k3y_abc';</script>", 'ccz'), 'k3y_abc');
-      expect(SiteHtml.extractAssignedString('<script>window.cct = "x\\u0041y";</script>', 'cct'), 'xAy');
-      expect(SiteHtml.extractAssignedString('<script>let contentKey = "it\\\'s";</script>', 'contentKey'), "it's");
-      expect(SiteHtml.extractAssignedString('<script>const other = "no";</script>', 'ccz'), '');
+      expect(
+        SiteHtml.extractAssignedString(
+          "<script>var ccz = 'k3y_abc';</script>",
+          'ccz',
+        ),
+        'k3y_abc',
+      );
+      expect(
+        SiteHtml.extractAssignedString(
+          '<script>window.cct = "x\\u0041y";</script>',
+          'cct',
+        ),
+        'xAy',
+      );
+      expect(
+        SiteHtml.extractAssignedString(
+          '<script>let contentKey = "it\\\'s";</script>',
+          'contentKey',
+        ),
+        "it's",
+      );
+      expect(
+        SiteHtml.extractAssignedString(
+          '<script>const other = "no";</script>',
+          'ccz',
+        ),
+        '',
+      );
     });
 
     test('looksLikeChallenge 识别 Cloudflare 挑战页', () {
-      expect(SiteHtml.looksLikeChallenge('<html><title>Just a moment...</title></html>'), isTrue);
-      expect(SiteHtml.looksLikeChallenge('<html><body>normal comic page</body></html>'), isFalse);
+      expect(
+        SiteHtml.looksLikeChallenge(
+          '<html><title>Just a moment...</title></html>',
+        ),
+        isTrue,
+      );
+      expect(
+        SiteHtml.looksLikeChallenge(
+          '<html><body>normal comic page</body></html>',
+        ),
+        isFalse,
+      );
     });
 
     test('parseDiscoverCards 解析 DOM 卡片（标题/封面/作者）', () {
@@ -47,6 +82,48 @@ void main() {
       expect(card.author, '尾田荣一郎');
     });
 
+    test('parseAuthorCards 解析作者主页的作品卡片', () {
+      const html = '''
+<html><body>
+  <div class="correlationList">
+    <div class="col-auto correlationItem">
+      <div class="correlationItem-img">
+        <a href="/comic/zongzhijiushihenkeai">
+          <img data-src="https://img.example/a.jpg">
+        </a>
+      </div>
+      <div class="correlationItem-txt">
+        <a href="/comic/zongzhijiushihenkeai">
+          <p class="twoLines" title="總之就是很可愛">總之就是很可愛</p>
+        </a>
+        <span class="correlationItem-txt-span">作者： <a disabled>畑健二郎</a></span>
+      </div>
+    </div>
+    <div class="col-auto correlationItem">
+      <div class="correlationItem-img">
+        <a href="/comic/another"><img data-src="/b.jpg"></a>
+      </div>
+      <div class="correlationItem-txt">
+        <p class="twoLines">另一部作品</p>
+      </div>
+    </div>
+  </div>
+</body></html>
+''';
+      final cards = SiteHtml.parseAuthorCards(
+        html,
+        'https://site.test/author/tianjianerlang/comics',
+      );
+      expect(cards.length, 2);
+      expect(cards[0].slug, 'zongzhijiushihenkeai');
+      expect(cards[0].title, '總之就是很可愛');
+      expect(cards[0].cover, 'https://img.example/a.jpg');
+      expect(cards[0].author, '畑健二郎');
+      expect(cards[1].slug, 'another');
+      expect(cards[1].title, '另一部作品');
+      expect(cards[1].cover, 'https://site.test/b.jpg');
+    });
+
     test('parseChapterLinks 排除「開始閱讀」，保留真实章节', () {
       const html = '''
 <html><body>
@@ -55,7 +132,10 @@ void main() {
   <a href="/comic/abc/chapter/c2">第2话</a>
 </body></html>
 ''';
-      final links = SiteHtml.parseChapterLinks(html, 'https://site.test/comic/abc');
+      final links = SiteHtml.parseChapterLinks(
+        html,
+        'https://site.test/comic/abc',
+      );
       expect(links.map((e) => e.$1).toList(), ['第1话', '第2话']);
       expect(links.first.$2, contains('/comic/abc/chapter/c1'));
     });
@@ -142,24 +222,62 @@ void main() {
       expect(list.single.group, '全部');
       expect(
         () => SiteParsing.parseChapterPayload({'groups': []}, 'slug'),
-        throwsA(isA<SourceException>().having((e) => e.message, 'message', contains('章节目录为空'))),
+        throwsA(
+          isA<SourceException>().having(
+            (e) => e.message,
+            'message',
+            contains('章节目录为空'),
+          ),
+        ),
       );
     });
 
     test('parseReaderImages 支持字符串与 {url}，相对地址补全', () {
-      final urls = SiteParsing.parseReaderImages(
-        ['https://img.example/1.jpg', {'url': '/img/2.jpg'}],
-        'https://site.test/comic/abc/chapter/c1',
+      final urls = SiteParsing.parseReaderImages([
+        'https://img.example/1.jpg',
+        {'url': '/img/2.jpg'},
+      ], 'https://site.test/comic/abc/chapter/c1');
+      expect(urls, [
+        'https://img.example/1.jpg',
+        'https://site.test/img/2.jpg',
+      ]);
+      expect(
+        SiteParsing.parseReaderImages('not a list', 'https://site.test/'),
+        isEmpty,
       );
-      expect(urls, ['https://img.example/1.jpg', 'https://site.test/img/2.jpg']);
-      expect(SiteParsing.parseReaderImages('not a list', 'https://site.test/'), isEmpty);
+    });
+
+    test('parseSearchItems 解析作者列表里的 path_word', () {
+      final list = SiteParsing.parseSearchItems({
+        'results': {
+          'list': [
+            {
+              'path_word': 'fly',
+              'name': '總之就是很可愛',
+              'cover': 'https://img/c.jpg',
+              'author': [
+                {'name': '畑健二郎', 'path_word': 'tianjianerlang'},
+                {'name': '助手', 'path_word': 'zhushou'},
+              ],
+            },
+          ],
+        },
+      }, 'https://site.test');
+      expect(list, isNotNull);
+      expect(list!.single.author, '畑健二郎 / 助手');
+      expect(list.single.authorKeys, ['tianjianerlang', 'zhushou']);
     });
 
     test('parseSearchItems 解析并补全封面，结构不对返回 null', () {
       final list = SiteParsing.parseSearchItems({
         'results': {
           'list': [
-            {'path_word': 'abc', 'name': '作品', 'cover': '/c.jpg', 'author': ['甲', '乙']},
+            {
+              'path_word': 'abc',
+              'name': '作品',
+              'cover': '/c.jpg',
+              'author': ['甲', '乙'],
+            },
           ],
         },
       }, 'https://site.test');
@@ -167,7 +285,12 @@ void main() {
       expect(list!.single.slug, 'abc');
       expect(list.single.cover, 'https://site.test/c.jpg');
       expect(list.single.author, '甲 / 乙');
-      expect(SiteParsing.parseSearchItems({'results': {'list': 'bad'}}, 'https://site.test'), isNull);
+      expect(
+        SiteParsing.parseSearchItems({
+          'results': {'list': 'bad'},
+        }, 'https://site.test'),
+        isNull,
+      );
     });
   });
   group('网页版筛选菜单与榜单', () {
@@ -210,16 +333,30 @@ void main() {
 
     test('parseFilterCatalog 解析题材/分类/状态/排序，排序统一成 -field 且默认更新时间倒序', () {
       final cat = SiteHtml.parseFilterCatalog(catalogHtml);
-      expect(cat.groups.map((g) => g.key).toList(), ['theme', 'region', 'status', 'ordering']);
+      expect(cat.groups.map((g) => g.key).toList(), [
+        'theme',
+        'region',
+        'status',
+        'ordering',
+      ]);
       expect(cat.groups.map((g) => g.label).toList(), ['题材', '分类', '状态', '排序']);
       final theme = cat.groups.first;
       expect(theme.allowEmpty, isTrue);
-      expect(theme.options.map((o) => '${o.label}:${o.value}').toList(), ['愛情:aiqing', '冒險:maoxian']);
+      expect(theme.options.map((o) => '${o.label}:${o.value}').toList(), [
+        '愛情:aiqing',
+        '冒險:maoxian',
+      ]);
       expect(cat.groups[1].options.map((o) => o.value).toList(), ['0', '1']);
-      expect(cat.groups[2].options.map((o) => o.label).toList(), ['連載中', '已完結']);
+      expect(cat.groups[2].options.map((o) => o.label).toList(), [
+        '連載中',
+        '已完結',
+      ]);
       final ordering = cat.groups.last;
       expect(ordering.allowEmpty, isFalse);
-      expect(ordering.options.map((o) => '${o.label}:${o.value}').toList(), ['更新時間↓:-datetime_updated', '熱門↓:-popular']);
+      expect(ordering.options.map((o) => '${o.label}:${o.value}').toList(), [
+        '更新時間↓:-datetime_updated',
+        '熱門↓:-popular',
+      ]);
       expect(cat.defaults, {'ordering': '-datetime_updated'});
       expect(cat.isEmpty, isFalse);
       expect(SiteHtml.parseFilterCatalog('<html></html>').isEmpty, isTrue);
@@ -304,6 +441,19 @@ void main() {
         RankBoard.femaleMonth,
         RankBoard.femaleTotal,
       ]);
+    });
+  });
+
+  group('网页版作者搜索过滤', () {
+    test('authorMatches 只认完全一致的作者名，过滤名字相近的其它作者', () {
+      expect(CopymangaSiteSource.authorMatches('畑健二郎', '畑健二郎'), isTrue);
+      expect(CopymangaSiteSource.authorMatches('畑健二郎 / 助手', '畑健二郎'), isTrue);
+      expect(CopymangaSiteSource.authorMatches('茶茶畑', '畑健二郎'), isFalse);
+      expect(CopymangaSiteSource.authorMatches('外薗健', '畑健二郎'), isFalse);
+      expect(CopymangaSiteSource.authorMatches('山崎健', '畑健二郎'), isFalse);
+      expect(CopymangaSiteSource.authorMatches(' 畑健二郎 ', '畑健二郎'), isTrue);
+      expect(CopymangaSiteSource.authorMatches('', '畑健二郎'), isFalse);
+      expect(CopymangaSiteSource.authorMatches('someone', '  '), isFalse);
     });
   });
 }
