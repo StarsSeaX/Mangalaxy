@@ -384,6 +384,43 @@ void main() {
         );
       }
     });
+
+    test('链接返回网页（HTML）时提示不是源配置而不是配置文件过大', () async {
+      final page = MockClient((req) async => http.Response(
+            '<!DOCTYPE html><html><head><title>某站</title></head><body>hi</body></html>',
+            200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          ));
+      await expectLater(
+        fetchSourceConfig('https://example.com/?utm_source=ad', client: page),
+        throwsA(predicate((e) =>
+            e is SourceBundleException && e.message.contains('返回的是网页'))),
+      );
+
+      // 超过 512 KB 的网页同样按「网页」提示，而不是「配置文件过大」
+      final bigPage = MockClient((req) async => http.Response(
+            '<html>${'<div>广告</div>' * 80000}</html>',
+            200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          ));
+      await expectLater(
+        fetchSourceConfig('https://example.com/?utm_source=ad', client: bigPage),
+        throwsA(predicate((e) =>
+            e is SourceBundleException && e.message.contains('返回的是网页'))),
+      );
+
+      // 没有 HTML 头但正文以 <!doctype html> 开头（content-type 不准）也能识别
+      final plainHtml = MockClient((req) async => http.Response(
+            '\n  <!doctype html>\n<html><body>page</body></html>',
+            200,
+            headers: {'content-type': 'text/plain'},
+          ));
+      await expectLater(
+        fetchSourceConfig('https://example.com/index', client: plainHtml),
+        throwsA(predicate((e) =>
+            e is SourceBundleException && e.message.contains('返回的是网页'))),
+      );
+    });
   });
 
   testWidgets('添加数据源页展示链接 / 粘贴 / 文件 / 手动 / 导出入口', (tester) async {

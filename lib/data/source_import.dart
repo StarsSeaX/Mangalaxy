@@ -13,6 +13,18 @@ import 'source_registry.dart';
 /// 远程配置文件大小上限。
 const int maxSourceConfigBytes = 512 * 1024;
 
+const String _htmlLinkError = '该链接返回的是网页，不是源配置 JSON，请改用配置文件的直链（如 raw 链接）';
+
+/// 判断响应是不是普通网页（HTML）而不是配置文件。
+///
+/// 常见误操作是把网页地址（带统计参数、广告页等）填进「从链接导入」，
+/// 下载回来的是整页 HTML，直接报「配置文件过大」会让人摸不着头脑。
+bool _looksLikeHtmlResponse(String contentType, String head) {
+  if (contentType.toLowerCase().contains('text/html')) return true;
+  var s = head.replaceFirst('\uFEFF', '').trimLeft().toLowerCase();
+  return s.startsWith('<!doctype html') || s.startsWith('<html');
+}
+
 /// 下载源配置文本（URL 导入与订阅更新共用）。[client] 仅供测试注入。
 Future<String> fetchSourceConfig(String url, {http.Client? client}) async {
   final raw = url.trim();
@@ -38,12 +50,24 @@ Future<String> fetchSourceConfig(String url, {http.Client? client}) async {
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw SourceBundleException('下载失败：HTTP ${resp.statusCode}');
     }
+    final contentType = resp.headers['content-type'] ?? '';
+    String headOf(List<int> bytes, [int max = 512]) {
+      final n = bytes.length < max ? bytes.length : max;
+      return utf8.decode(bytes.sublist(0, n), allowMalformed: true);
+    }
+
     if (resp.bodyBytes.length > maxSourceConfigBytes) {
+      if (_looksLikeHtmlResponse(contentType, headOf(resp.bodyBytes))) {
+        throw const SourceBundleException(_htmlLinkError);
+      }
       throw const SourceBundleException('配置文件过大（超过 512 KB）');
     }
     var body = utf8.decode(resp.bodyBytes, allowMalformed: true);
     if (body.startsWith('\uFEFF')) body = body.substring(1);
     if (body.trim().isEmpty) throw const SourceBundleException('下载到的配置内容为空');
+    if (_looksLikeHtmlResponse(contentType, body)) {
+      throw const SourceBundleException(_htmlLinkError);
+    }
     return body;
   } on SourceBundleException {
     rethrow;
