@@ -559,6 +559,14 @@ List<String> splitAuthors(String author) => author
     .where((e) => e.isNotEmpty)
     .toList();
 
+/// 作者名命中判断：把多作者字段拆开后按归一化名称比较
+/// （忽略大小写、空白与常见繁简差异，如「樫風」与「樫风」）。
+bool authorNameMatches(String authorField, String query) {
+  final q = normalizeTagName(query);
+  if (q.isEmpty) return false;
+  return splitAuthors(authorField).any((n) => normalizeTagName(n) == q);
+}
+
 /// 榜单作者展示：单作者原样；多作者显示「第一作者 等N位」。
 String formatRankAuthor(String author) {
   final names = splitAuthors(author);

@@ -42,8 +42,8 @@ class _AuthorFakeSource extends ComicSource {
     authorQueries.add('$author::$authorKey');
     if (offset > 0) return const [];
     return [
-      Comic(pw: 'common', name: '共同作品', author: author),
-      Comic(pw: 'au-$author', name: '作者全部作品：$author', author: author),
+      Comic(pw: 'common', name: '共同作品', author: author, tags: const ['爱情', '校园']),
+      Comic(pw: 'au-$author', name: '作者全部作品：$author', author: author, tags: const ['奇幻']),
     ];
   }
 
@@ -365,10 +365,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(fake.authorQueries, ['作者丙::k3']);
-    expect(fake.tagQueries, ['奇幻']);
+    // 同时选了作者与标签：先缩小到作者作品，再按作品标签筛选，不再去翻标签列表
+    expect(fake.tagQueries, isEmpty);
     expect(find.text('组合搜索：作者丙、奇幻'), findsOneWidget);
     expect(find.text('搜索结果'), findsOneWidget);
-    expect(find.text('共同作品'), findsOneWidget);
+    expect(find.text('作者全部作品：作者丙'), findsOneWidget);
+    expect(find.text('共同作品'), findsNothing);
     expect(find.text('仅奇幻'), findsNothing);
   });
 }

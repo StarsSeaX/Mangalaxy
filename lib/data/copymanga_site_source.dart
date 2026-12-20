@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../models.dart';
 import 'comic_source.dart';
 import 'comment_parser.dart';
+import 'criteria_search.dart';
 import 'http.dart';
 import 'site/copymanga_site_client.dart';
 import 'site/copy_directory.dart';
@@ -207,14 +208,10 @@ class CopymangaSiteSource extends ComicSource {
     authorKeys: card.authorKeys,
   );
 
-  /// 作者名是否与查询完全一致（按 ` / ` 拆开逐个比较，忽略大小写与多余空白）。
+  /// 作者名是否与查询一致（按 ` / ` 拆开逐个比较，忽略大小写、空白与常见繁简差异）。
   /// 站内作者搜索会把名字相近的其它作者也带出来，必须用它过滤。
-  static bool authorMatches(String authorField, String query) {
-    final q = _normalizeAuthorName(query);
-    if (q.isEmpty) return false;
-    return splitAuthors(authorField)
-        .any((name) => _normalizeAuthorName(name) == q);
-  }
+  static bool authorMatches(String authorField, String query) =>
+      authorNameMatches(authorField, query);
 
   static String _normalizeAuthorName(String raw) =>
       raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -403,10 +400,7 @@ class CopymangaSiteSource extends ComicSource {
       if (key.isNotEmpty) _authorKeyCache[_normalizeAuthorName(q)] = key;
     }
     if (key.isNotEmpty) {
-      final cards = await _withHosts(
-        (c, _) => c.authorComics(key, offset, limit),
-      );
-      return cards.map(_toComic).toList();
+      return _authorWorksByKey(key, q, offset, limit);
     }
     final page = await _withHosts(
       (c, _) => c.search(q, offset: offset, limit: limit, qType: 'author'),
@@ -415,6 +409,36 @@ class CopymangaSiteSource extends ComicSource {
         .where((card) => authorMatches(card.author, q))
         .map(_toComic)
         .toList();
+  }
+
+  /// 作者作品分页缓存（已按作品作者名过滤）。
+  final Map<String, FilteredFeedPager> _authorPagers = {};
+
+  /// 按作者主页取作品并过滤掉作者页里混入的其它作者作品，保证结果都带有该作者。
+  Future<List<Comic>> _authorWorksByKey(
+    String key,
+    String author,
+    int offset,
+    int limit,
+  ) {
+    final cacheKey = '$key|${normalizeTagName(author)}';
+    var pager = _authorPagers[cacheKey];
+    if (pager == null) {
+      if (_authorPagers.length >= 16) _authorPagers.clear();
+      pager = FilteredFeedPager(
+        fetch: (off, lim) async {
+          final cards = await _withHosts(
+            (c, _) => c.authorComics(key, off, lim),
+          );
+          return cards.map(_toComic).toList();
+        },
+        test: (c) async => authorMatches(c.author, author),
+        pageSize: 30,
+        maxItems: 300,
+      );
+      _authorPagers[cacheKey] = pager;
+    }
+    return pager.slice(offset, limit);
   }
 
   @override

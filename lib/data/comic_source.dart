@@ -84,12 +84,14 @@ abstract class ComicSource {
       searchByCriteria(SearchCriteria(tags: tags), offset, limit);
 
   static const int _criteriaTtlMs = 5 * 60 * 1000;
-  final Map<String, ({FeedIntersection pager, int at})> _criteriaCache = {};
+  final Map<String, ({CriteriaPager pager, int at})> _criteriaCache = {};
 
   /// 组合搜索：作者与标签同为「同时命中」条件。
   ///
-  /// 默认实现把每个条件（每个作者 / 每个标签）各当成一条按热度排序的分页流，
-  /// 在客户端做交集；单标签或源站支持原生多条件查询时，子类可覆盖为原生查询。
+  /// 同时选了作者和标签时，先把范围缩小到该作者的作品，再逐个核对作者作品
+  /// 是否包含全部已选标签（不依赖标签列表的长度与排序，避免作者作品排在标签
+  /// 列表很后面时被漏掉）。其余情况（只选标签 / 只选作者）把每个条件各当成
+  /// 一条按热度排序的分页流，在客户端做交集；支持原生查询的子类可覆盖。
   Future<List<Comic>> searchByCriteria(
     SearchCriteria criteria,
     int offset,
@@ -103,10 +105,21 @@ abstract class ComicSource {
       if (_criteriaCache.length >= 8) {
         _criteriaCache.remove(_criteriaCache.keys.first);
       }
-      hit = (pager: FeedIntersection(_feedsFor(criteria)), at: now);
+      hit = (pager: _buildCriteriaPager(criteria), at: now);
       _criteriaCache[key] = hit;
     }
     return hit.pager.slice(offset, limit);
+  }
+
+  CriteriaPager _buildCriteriaPager(SearchCriteria criteria) {
+    if (criteria.hasAuthors && criteria.hasTags) {
+      final wanted = {for (final t in criteria.tags) normalizeTagName(t)};
+      return FilteredFeedPager(
+        fetch: _authorWorksFeed(criteria),
+        test: (c) async => _coversAllTags(await _tagsForCriteria(c), wanted),
+      );
+    }
+    return FeedIntersection(_feedsFor(criteria));
   }
 
   List<FeedFetcher> _feedsFor(SearchCriteria criteria) {
@@ -122,6 +135,36 @@ abstract class ComicSource {
       feeds.add((off, lim) => searchTag(tag, off, lim));
     }
     return feeds;
+  }
+
+  /// 作者作品候选流：多个作者时取各作者作品流的交集（作品需同时包含已选作者）。
+  FeedFetcher _authorWorksFeed(SearchCriteria criteria) {
+    final authors = <FeedFetcher>[];
+    for (var i = 0; i < criteria.authors.length; i++) {
+      final name = criteria.authors[i];
+      final key = i < criteria.authorKeys.length ? criteria.authorKeys[i] : '';
+      authors.add((off, lim) => searchAuthor(name, off, lim, authorKey: key));
+    }
+    if (authors.length == 1) return authors.first;
+    final intersection = FeedIntersection(authors);
+    return (off, lim) => intersection.slice(off, lim);
+  }
+
+  /// 组合条件筛选用的作品标签：优先详情接口给出的完整标签，详情不可用时退回列表标签。
+  Future<List<String>> _tagsForCriteria(Comic comic) async {
+    try {
+      final d = await detail(comic);
+      if (d != null && d.tags.isNotEmpty) return d.tags;
+    } catch (_) {
+      // 详情失败时退回列表里的标签
+    }
+    return comic.tags;
+  }
+
+  static bool _coversAllTags(List<String> tags, Set<String> wanted) {
+    if (wanted.isEmpty) return true;
+    final have = {for (final t in tags) normalizeTagName(t)};
+    return wanted.every(have.contains);
   }
 
   /// 榜单（含名次、升降与热度）。各源通过 [rankBoards] 声明自己支持哪些榜单。

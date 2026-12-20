@@ -8,6 +8,7 @@ import '../models.dart';
 import 'comic_source.dart';
 import 'comment_parser.dart';
 import 'copymanga_site_source.dart';
+import 'criteria_search.dart';
 import 'http.dart';
 import 'site/copy_directory.dart';
 import 'source_config.dart';
@@ -758,7 +759,7 @@ class CopymangaSource extends ComicSource {
       }
     }
     if (key.isNotEmpty && !_invalidAuthorKeys.contains(key)) {
-      final list = await _authorWorksByKey(key, offset, limit);
+      final list = await _filteredAuthorWorks(key, name, offset, limit);
       if (list.isNotEmpty) {
         _validAuthorKeys.add(key);
         _authorKeyCache[cacheKey] = key;
@@ -768,8 +769,37 @@ class CopymangaSource extends ComicSource {
       if (_validAuthorKeys.contains(key)) return const [];
       _invalidAuthorKeys.add(key);
       _authorKeyCache.remove(cacheKey);
+      _authorPagers.removeWhere((k, _) => k.startsWith('$key|'));
     }
     return search(name, offset, limit, type: SearchType.author);
+  }
+
+  /// 作者作品分页缓存（已按作品作者名过滤）：避免翻页时重复拉取同一个作者索引。
+  final Map<String, FilteredFeedPager> _authorPagers = {};
+
+  /// 按作者索引取作品并过滤掉并非该作者的作品。
+  ///
+  /// 拷贝的作者索引偶尔会混入其它作者的作品（例如合集被挂到该作者名下），
+  /// 这里按列表里的作者名逐个核对，保证「按作者搜索」的结果都真的带有该作者。
+  Future<List<Comic>> _filteredAuthorWorks(
+    String key,
+    String author,
+    int offset,
+    int limit,
+  ) {
+    final cacheKey = '$key|${normalizeTagName(author)}';
+    var pager = _authorPagers[cacheKey];
+    if (pager == null) {
+      if (_authorPagers.length >= 16) _authorPagers.clear();
+      pager = FilteredFeedPager(
+        fetch: (off, lim) => _authorWorksByKey(key, off, lim),
+        test: (c) async => authorNameMatches(c.author, author),
+        pageSize: _apiMaxLimit,
+        maxItems: 300,
+      );
+      _authorPagers[cacheKey] = pager;
+    }
+    return pager.slice(offset, limit);
   }
 
   /// 通过作者搜索反查源内作者 path_word（如：樫風 → jf）。

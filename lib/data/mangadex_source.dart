@@ -192,7 +192,8 @@ class MangaDexSource extends ComicSource {
       final en = _str(name['en']);
       final pick = zh.isNotEmpty ? zh : en;
       if (pick.isNotEmpty) out.add(pick);
-      if (out.length >= 6) break;
+      // 保留足够多的标签，便于「作者 + 标签」组合搜索在作者作品里筛选标签
+      if (out.length >= 20) break;
     }
     return out;
   }
