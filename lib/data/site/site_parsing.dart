@@ -56,6 +56,15 @@ class SiteDetailPage {
   final String dnt;
   final String ccz;
 
+  /// 状态原文（如 `連載中` / `已完結`），由数据源层统一归一。
+  final String status;
+
+  /// 最後更新日期文本，如 `2026-11-25`。
+  final String updatedAt;
+
+  /// 題材标签（已去掉 `#` 前缀）。
+  final List<String> tags;
+
   const SiteDetailPage({
     this.title = '',
     this.cover = '',
@@ -63,6 +72,9 @@ class SiteDetailPage {
     this.summary = '',
     this.dnt = '',
     this.ccz = '',
+    this.status = '',
+    this.updatedAt = '',
+    this.tags = const [],
   });
 }
 
@@ -71,6 +83,15 @@ class SiteDetail {
   final String cover;
   final String author;
   final String summary;
+
+  /// 状态原文（如 `連載中` / `已完結`）。
+  final String status;
+
+  /// 最後更新日期文本。
+  final String updatedAt;
+
+  /// 題材标签。
+  final List<String> tags;
   final List<SiteChapter> chapters;
 
   /// decrypted（密文解出） / dom（页面回退）
@@ -82,6 +103,9 @@ class SiteDetail {
     this.cover = '',
     this.author = '',
     this.summary = '',
+    this.status = '',
+    this.updatedAt = '',
+    this.tags = const [],
     this.chapters = const [],
     this.chapterSource = 'dom',
     this.note = '',

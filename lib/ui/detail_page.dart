@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/comic_source.dart';
@@ -45,6 +47,14 @@ class _DetailPageState extends State<DetailPage> {
   String _error = '';
   int _reload = 0;
 
+  /// 详情补充信息（状态 / 更新时间 / 简介 / 标签）；加载失败保持 null，回退到列表数据。
+  ComicDetail? _detail;
+
+  /// 可选版本分组（全部 / 单行本 / 其它汉化版 …）与当前选中项。
+  List<ChapterGroup> _groups = const [];
+  String _activeGroup = '';
+  bool _switchingGroup = false;
+
   @override
   void initState() {
     super.initState();
@@ -68,34 +78,65 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({String? group}) async {
     final src = _src;
     if (src == null) return;
     final seq = ++_reload;
+    final switching = group != null;
     setState(() {
-      _loading = true;
+      _loading = !switching;
+      _switchingGroup = switching;
       _error = '';
     });
+    if (!switching && _detail == null) unawaited(_loadDetail(src));
     try {
-      final cl = await src.chapters(_comic);
+      final cl = switching
+          ? await src.chapters(_comic, group: group)
+          : await src.chapters(_comic);
       if (!mounted || seq != _reload) return;
       setState(() {
         _chapters = cl.items;
         _note = cl.note;
+        if (cl.groups.isNotEmpty) _groups = cl.groups;
+        _activeGroup = cl.activeGroup.isNotEmpty
+            ? cl.activeGroup
+            : (group ?? _activeGroup);
         _loading = false;
+        _switchingGroup = false;
       });
     } catch (e) {
       if (!mounted || seq != _reload) return;
       setState(() {
         _error = e is SourceException ? e.message : '$e';
         _loading = false;
+        _switchingGroup = false;
       });
+    }
+  }
+
+  /// 详情补充信息与目录并行加载；失败只保留列表数据里的简介 / 标签，不打断目录。
+  Future<void> _loadDetail(ComicSource src) async {
+    try {
+      final d = await src.detail(_comic);
+      if (!mounted || src != _src || d == null || d.isEmpty) return;
+      setState(() => _detail = d);
+    } catch (_) {
+      // 详情接口限流等情况：静默忽略
     }
   }
 
   void _retry() {
     setState(() => _error = '');
-    _load();
+    if (_groups.length > 1 && _activeGroup.isNotEmpty) {
+      _load(group: _activeGroup);
+    } else {
+      _load();
+    }
+  }
+
+  void _selectGroup(String key) {
+    if (key == _activeGroup || _switchingGroup) return;
+    _load(group: key);
   }
 
   void _toggleShelf() {
@@ -219,8 +260,6 @@ class _DetailPageState extends State<DetailPage> {
         );
       }
     }
-    if (c.status.isNotEmpty)
-      items.add(Text(' · ${c.status}', style: metaStyle));
     if (c.year > 0) items.add(Text(' · ${c.year}', style: metaStyle));
     return Wrap(
       spacing: 0,
@@ -469,6 +508,20 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                       )
                     else ...[
+                      if (_groups.length > 1)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                            child: _groupChips(scheme),
+                          ),
+                        ),
+                      if (_switchingGroup)
+                        const SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
+                            child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        ),
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
@@ -581,10 +634,84 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 合并详情接口与列表数据的展示字段（详情加载失败时退化为列表里已有的简介 / 标签）。
+  String get _statusText {
+    final fromDetail = normalizeStatusText(_detail?.status);
+    if (fromDetail.isNotEmpty) return fromDetail;
+    return normalizeStatusText(widget.comic.status);
+  }
+
+  String get _updatedText => _detail?.updatedAt ?? '';
+
+  String get _briefText {
+    final fromDetail = _detail?.brief ?? '';
+    if (fromDetail.trim().isNotEmpty) return fromDetail.trim();
+    return widget.comic.brief;
+  }
+
+  List<String> get _tagList {
+    final fromDetail = _detail?.tags ?? const <String>[];
+    if (fromDetail.isNotEmpty) return fromDetail;
+    return widget.comic.tags;
+  }
+
+  /// 可选版本分组（全部 / 单行本 / 其它汉化版 …）。
+  Widget _groupChips(ColorScheme scheme) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final g in _groups)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _groupChip(scheme, g),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupChip(ColorScheme scheme, ChapterGroup g) {
+    final selected = g.key == _activeGroup;
+    final fg = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    return Material(
+      key: ValueKey('chapter-group-${g.key}'),
+      color: selected ? scheme.primary : scheme.surfaceContainerHighest,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _switchingGroup ? null : () => _selectGroup(g.key),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          child: Text(
+            g.name,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: fg,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _header(ColorScheme scheme, Progress? progress, bool inShelf) {
     final c = widget.comic;
     final pChapter = _progressChapter(progress);
     final canContinue = _chapters.isNotEmpty;
+    final status = _statusText;
+    final updated = _updatedText;
+    final statusLine = [
+      if (status.isNotEmpty) status,
+      if (updated.isNotEmpty) '更新 $updated',
+    ].join(' · ');
+    final brief = _briefText;
+    final tags = _tagList.take(10).toList();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
       child: Column(
@@ -608,53 +735,67 @@ class _DetailPageState extends State<DetailPage> {
                         color: scheme.onSurface,
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    _metaLine(scheme, c),
-                    if (c.tags.isNotEmpty)
+                    if (statusLine.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final tag in c.tags.take(4))
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.primaryContainer,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  tag,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: scheme.onPrimaryContainer,
-                                  ),
-                                ),
-                              ),
-                          ],
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          statusLine,
+                          key: const ValueKey('detail-status'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: _metaLine(scheme, c),
+                    ),
                   ],
                 ),
               ),
             ],
           ),
-          if (c.brief.isNotEmpty)
+          if (brief.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: Text(
-                c.brief,
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
+                brief,
+                key: const ValueKey('detail-brief'),
                 style: TextStyle(
                   fontSize: 12.5,
-                  height: 1.5,
+                  height: 1.55,
                   color: scheme.onSurfaceVariant,
                 ),
+              ),
+            ),
+          if (tags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final tag in tags)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Text(
+                        tag,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           const SizedBox(height: 14),

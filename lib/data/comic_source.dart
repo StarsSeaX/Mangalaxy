@@ -93,8 +93,13 @@ abstract class ComicSource {
     int limit,
   ) => discover(offset, limit, true);
 
+  /// 详情补充信息：连载状态、最后更新时间、简介与题材标签。
+  /// 返回 null 表示当前源不提供（详情页退化为展示列表数据里的简介 / 标签）。
+  Future<ComicDetail?> detail(Comic comic) async => null;
+
   /// 目录。优先返回中文章节，没有则回退并说明。
-  Future<ChapterList> chapters(Comic comic);
+  /// [group] 为版本分组 key（见 [ChapterList.groups]），空串表示使用默认版本。
+  Future<ChapterList> chapters(Comic comic, {String group = ''});
 
   /// 某一话的页图列表，按阅读顺序排列。
   Future<List<PageImage>> pages(Comic comic, Chapter chapter);

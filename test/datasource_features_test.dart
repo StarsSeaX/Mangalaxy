@@ -33,7 +33,7 @@ class _FakeSource extends ComicSource {
   Future<List<RankItem>> ranking(RankBoard board, int limit) async => const [];
 
   @override
-  Future<ChapterList> chapters(Comic comic) async => const ChapterList();
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList();
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async => const [

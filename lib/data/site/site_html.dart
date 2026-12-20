@@ -692,17 +692,34 @@ class SiteHtml {
   ]) {
     final doc = _parse(html);
     var author = '';
+    var status = '';
+    var updatedAt = '';
+    final tags = <String>[];
     final infoRows = _qsa(doc, '.comicParticulars-title-right li');
     for (final li in infoRows) {
-      final label = cleanText(_qs(li, 'span')?.text);
-      if (!label.startsWith('作者')) continue;
-      final names = <String>[];
-      for (final a in _qsa(li, 'a')) {
-        final t = cleanText(a.text);
-        if (t.isNotEmpty && !names.contains(t)) names.add(t);
+      final spans = _qsa(li, 'span');
+      final label = cleanText(spans.isEmpty ? '' : spans.first.text);
+      final value = cleanText(_qs(li, '.comicParticulars-right-txt')?.text);
+      if (label.startsWith('作者')) {
+        final names = <String>[];
+        for (final a in _qsa(li, 'a')) {
+          final t = cleanText(a.text);
+          if (t.isNotEmpty && !names.contains(t)) names.add(t);
+        }
+        author = names.join(' / ');
+      } else if (label.startsWith('狀態') || label.startsWith('状态')) {
+        status = value;
+      } else if (label.contains('更新')) {
+        updatedAt = value;
+      } else if (label.startsWith('題材') || label.startsWith('题材')) {
+        for (final a in _qsa(li, 'a')) {
+          final t = cleanText(a.text).replaceFirst(
+            RegExp(r'^[#＃]+\s*'),
+            '',
+          );
+          if (t.isNotEmpty && !tags.contains(t)) tags.add(t);
+        }
       }
-      author = names.join(' / ');
-      break;
     }
     var title = cleanText(_qs(doc, 'h6[title]')?.attributes['title']);
     if (title.isEmpty) title = cleanText(_qs(doc, 'h6')?.text);
@@ -721,6 +738,9 @@ class SiteHtml {
       summary: summary,
       dnt: dnt,
       ccz: ccz,
+      status: status,
+      updatedAt: updatedAt,
+      tags: tags,
     );
   }
 

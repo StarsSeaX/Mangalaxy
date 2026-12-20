@@ -44,7 +44,7 @@ class _FakeReaderSource extends ComicSource {
   Future<List<RankItem>> ranking(RankBoard board, int limit) async => const [];
 
   @override
-  Future<ChapterList> chapters(Comic comic) async => const ChapterList(
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList(
     items: [
       Chapter(cid: 'ch1', name: '第1话'),
       Chapter(cid: 'ch2', name: '第2话'),
@@ -131,7 +131,7 @@ class _ManyTagsSource extends ComicSource {
   ) async => const [Comic(pw: 'f1', name: '筛选结果')];
 
   @override
-  Future<ChapterList> chapters(Comic comic) async => const ChapterList();
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList();
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async => const [];

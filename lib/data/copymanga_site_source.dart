@@ -450,22 +450,77 @@ class CopymangaSiteSource extends ComicSource {
     return cards.map(_toComic).toList();
   }
 
+  /// 详情（含全部版本的章节）按 slug 缓存 5 分钟：详情补充信息与切换版本都不重复抓页。
+  final Map<String, ({SiteDetail detail, int at})> _detailCache = {};
+  static const int _detailTtlMs = 300000;
+
+  Future<SiteDetail> _getDetail(String slug) async {
+    final hit = _detailCache[slug];
+    if (hit != null && _now - hit.at < _detailTtlMs) return hit.detail;
+    final d = await _withHosts((c, _) => c.detail(slug));
+    if (_detailCache.length > 32) _detailCache.clear();
+    _detailCache[slug] = (detail: d, at: _now);
+    return d;
+  }
+
   @override
-  Future<ChapterList> chapters(Comic comic) async {
-    final d = await _withHosts((c, _) => c.detail(comic.pw));
+  Future<ComicDetail?> detail(Comic comic) async {
+    final slug = comic.pw.trim();
+    if (slug.isEmpty) return null;
+    final d = await _getDetail(slug);
+    return ComicDetail(
+      status: normalizeStatusText(d.status),
+      updatedAt: d.updatedAt,
+      brief: d.summary,
+      tags: d.tags,
+    );
+  }
+
+  @override
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async {
+    final d = await _getDetail(comic.pw);
+    // 网页版的版本分组信息随章节目录一起下发：按分组名归类并统计章节数
+    final counts = <String, int>{};
+    for (final ch in d.chapters) {
+      counts[ch.group] = (counts[ch.group] ?? 0) + 1;
+    }
+    final groups = [
+      for (final e in counts.entries)
+        ChapterGroup(key: e.key, name: e.key, count: e.value),
+    ]..sort((a, b) {
+        if (a.name == '全部' && b.name != '全部') return -1;
+        if (b.name == '全部' && a.name != '全部') return 1;
+        return b.count.compareTo(a.count);
+      });
+    final wanted = group.trim();
+    final String active;
+    if (wanted.isNotEmpty && counts.containsKey(wanted)) {
+      active = wanted;
+    } else if (counts.containsKey('全部')) {
+      active = '全部';
+    } else {
+      active = groups.isEmpty ? '全部' : groups.first.key;
+    }
+    final picked = groups.length > 1
+        ? d.chapters.where((ch) => ch.group == active).toList()
+        : d.chapters;
     final items = [
-      for (final ch in d.chapters)
+      for (final ch in picked)
         Chapter(cid: ch.id, name: ch.name, volume: ch.group, lang: 'zh'),
     ];
-    final groups = d.chapters.map((ch) => ch.group).toSet();
     final note = StringBuffer();
     if (d.chapterSource == 'dom') {
       note.write('章节由页面 DOM 回退解析（密文通道不可用');
       if (d.note.isNotEmpty) note.write('：${d.note}');
       note.write('）。');
     }
-    if (groups.length > 1) note.write(' 共 ${groups.length} 个分组，已合并列出。');
-    return ChapterList(items: items, note: note.toString().trim(), lang: 'zh');
+    return ChapterList(
+      items: items,
+      note: note.toString().trim(),
+      lang: 'zh',
+      groups: groups,
+      activeGroup: active,
+    );
   }
 
   @override

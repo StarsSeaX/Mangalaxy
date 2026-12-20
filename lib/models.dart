@@ -210,13 +210,62 @@ class Progress {
   });
 }
 
+/// 漫画详情补充信息（详情页头部展示：连载状态 / 最后更新时间 / 简介 / 标签）。
+/// 各源通过 `ComicSource.detail` 按需提供；源不提供时为 null。
+class ComicDetail {
+  /// 归一后的连载状态：连载中 / 已完结 / 休刊 …
+  final String status;
+
+  /// 最后更新时间文本，如 `2026-12-20`。
+  final String updatedAt;
+
+  /// 完整简介。
+  final String brief;
+
+  /// 题材标签（不带 `#`）。
+  final List<String> tags;
+
+  const ComicDetail({
+    this.status = '',
+    this.updatedAt = '',
+    this.brief = '',
+    this.tags = const [],
+  });
+
+  bool get isEmpty =>
+      status.isEmpty && updatedAt.isEmpty && brief.isEmpty && tags.isEmpty;
+}
+
+/// 章节目录的可选版本分组：全部 / 单行本 / 其它汉化版 / 全彩版 等。
+class ChapterGroup {
+  /// 源内分组标识（拷贝 v3 为 path_word；网页版为分组名）。
+  final String key;
+
+  /// 展示用名称。
+  final String name;
+
+  /// 该分组下的章节数（源未提供时为 0）。
+  final int count;
+
+  const ChapterGroup({required this.key, required this.name, this.count = 0});
+}
+
 /// 目录加载结果：items 为空时 note 说明原因；lang 是实际采用的章节语言。
+/// 源提供多个版本时 [groups] 列出全部版本，[activeGroup] 是 [items] 所属版本的 key。
 class ChapterList {
   final List<Chapter> items;
   final String note;
   final String lang;
+  final List<ChapterGroup> groups;
+  final String activeGroup;
 
-  const ChapterList({this.items = const [], this.note = '', this.lang = ''});
+  const ChapterList({
+    this.items = const [],
+    this.note = '',
+    this.lang = '',
+    this.groups = const [],
+    this.activeGroup = '',
+  });
 }
 
 /// 章节读者评论（来源各数据源；不提供评论的源不会返回它）。
@@ -488,6 +537,19 @@ String statusName(String raw) => switch (raw.toLowerCase()) {
   'cancelled' => '停止连载',
   _ => raw,
 };
+
+/// 把各源返回的连载状态统一成简体中文：
+/// 連載中 → 连载中，已完結 → 已完结，英文状态也一并归一；空值返回空串。
+String normalizeStatusText(Object? raw) {
+  final s = raw == null ? '' : '$raw'.trim();
+  if (s.isEmpty) return '';
+  return statusName(s)
+      .replaceAll('連', '连')
+      .replaceAll('載', '载')
+      .replaceAll('結', '结')
+      .replaceAll('終', '终')
+      .replaceAll('斷', '断');
+}
 
 int _asInt(Object? v) {
   if (v is int) return v;

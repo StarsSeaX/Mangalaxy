@@ -46,7 +46,7 @@ class _AuthorFakeSource extends ComicSource {
   Future<List<RankItem>> ranking(RankBoard board, int limit) async => const [];
 
   @override
-  Future<ChapterList> chapters(Comic comic) async => const ChapterList(items: [
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList(items: [
         Chapter(cid: 'c1', name: '第1话'),
       ]);
 

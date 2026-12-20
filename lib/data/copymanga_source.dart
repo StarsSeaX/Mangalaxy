@@ -83,7 +83,7 @@ class CopymangaSource extends ComicSource {
 
   // ---------------- 敏感结果缓存 ----------------
 
-  final Map<String, _Timed<List<MapEntry<String, int>>>> _groupsCache = {};
+  final Map<String, _Timed<_Comic2Data>> _detailCache = {};
   final Map<String, _Timed<List<Chapter>>> _chaptersCache = {};
   final Map<String, _Timed<List<PageImage>>> _pagesCache = {};
 
@@ -518,6 +518,84 @@ class CopymangaSource extends ComicSource {
     return out;
   }
 
+  /// 详情页的完整题材标签（去重、最多 10 个）。
+  static List<String> _allTagsOf(Map<String, dynamic> o) {
+    final raw = o['theme'];
+    if (raw is! List) return const [];
+    final out = <String>[];
+    for (final t in raw) {
+      if (t is! Map) continue;
+      final n = _str(t['name']).trim();
+      if (n.isNotEmpty && !out.contains(n)) out.add(n);
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
+
+  /// `/api/v3/comic2/{pw}` 的 results → 详情（状态 / 最后更新时间 / 简介 / 标签）与版本分组。
+  ///
+  /// `status` 是 `{'value': 0|1, 'display': '連載中'|'已完結'}`；`groups` 键为分组标识，
+  /// 每项含 `name` / `path_word` / `count`（如 默認→全部、单行本、其它汉化版、全彩版）。
+  static ({ComicDetail detail, List<ChapterGroup> groups}) parseComic2(
+    Map<String, dynamic> results,
+  ) {
+    final comicRaw = results['comic'];
+    final comic = comicRaw is Map
+        ? Map<String, dynamic>.from(comicRaw)
+        : const <String, dynamic>{};
+    final statusRaw = comic['status'];
+    var status = '';
+    if (statusRaw is Map) {
+      status = _str(statusRaw['display']);
+    }
+    if (status.isEmpty) status = _str(statusRaw);
+    final detail = ComicDetail(
+      status: normalizeStatusText(status),
+      updatedAt: _str(comic['datetime_updated']).trim(),
+      brief: _str(comic['brief']).trim(),
+      tags: _allTagsOf(comic),
+    );
+
+    final groupsRaw = results['groups'] is Map
+        ? results['groups'] as Map
+        : (comic['groups'] is Map ? comic['groups'] as Map : null);
+    final groups = <ChapterGroup>[];
+    final seen = <String>{};
+    if (groupsRaw != null) {
+      groupsRaw.forEach((key, v) {
+        if (v is! Map) return;
+        final path = _str(v['path_word']).trim();
+        final gk = path.isEmpty ? '$key'.trim() : path;
+        if (gk.isEmpty || !seen.add(gk)) return;
+        groups.add(
+          ChapterGroup(
+            key: gk,
+            name: _groupDisplayName(gk, _str(v['name'])),
+            count: _int(v['count']),
+          ),
+        );
+      });
+    }
+    groups.sort((a, b) {
+      if (a.name == _allGroupName && b.name != _allGroupName) return -1;
+      if (b.name == _allGroupName && a.name != _allGroupName) return 1;
+      return b.count.compareTo(a.count);
+    });
+    return (detail: detail, groups: groups);
+  }
+
+  static const String _allGroupName = '全部';
+
+  /// 分组展示名：默認 / 默认 / default / 空 → 「全部」，其余用源站原名。
+  static String _groupDisplayName(String key, String rawName) {
+    final n = rawName.trim();
+    final lower = n.toLowerCase();
+    if (lower == 'default' || n == '默認' || n == '默认' || n.isEmpty) {
+      return _allGroupName;
+    }
+    return n;
+  }
+
   static Comic? _parseComic(Map<String, dynamic> o) {
     final pw = _str(o['path_word']);
     if (pw.isEmpty) return null;
@@ -887,8 +965,9 @@ class CopymangaSource extends ComicSource {
     }
   }
 
-  Future<List<MapEntry<String, int>>> _fetchGroups(String pw) async {
-    final hit = _cached(_groupsCache, pw);
+  /// 详情接口 `/api/v3/comic2/{pw}`：一次拿到状态 / 更新时间 / 简介 / 标签与版本分组，缓存 5 分钟。
+  Future<_Comic2Data> _fetchComic2(String pw) async {
+    final hit = _cached(_detailCache, pw);
     if (hit != null) return hit;
     final root = await _get(
       '/api/v3/comic2/$pw',
@@ -897,42 +976,43 @@ class CopymangaSource extends ComicSource {
         MapEntry('request_id', ''),
       ],
     );
-    final res = root;
-    final comicRaw = res['comic'];
-    if (comicRaw is! Map) {
+    if (root['comic'] is! Map) {
       throw const RiskControlException(
         '详情接口没有返回作品（官方接口限流/返回空数据，或该作品已下架）——等几分钟或换网络再试',
       );
     }
-    final comic = Map<String, dynamic>.from(comicRaw);
-    final groupsRaw = res['groups'] is Map
-        ? res['groups'] as Map
-        : (comic['groups'] is Map ? comic['groups'] as Map : null);
-    if (groupsRaw == null) return const [];
-    final out = <MapEntry<String, int>>[];
-    groupsRaw.forEach((key, v) {
-      if (v is! Map) return;
-      final path = _str(v['path_word']).isEmpty ? '$key' : _str(v['path_word']);
-      out.add(MapEntry(path, _int(v['count'])));
-    });
-    out.sort((a, b) => b.value.compareTo(a.value));
-    if (out.isNotEmpty) _putCache(_groupsCache, pw, out);
-    return out;
+    final parsed = parseComic2(root);
+    _putCache<_Comic2Data>(_detailCache, pw, parsed);
+    return parsed;
   }
 
   @override
-  Future<ChapterList> chapters(Comic comic) async {
-    // 1) 详情拿分组（连载 / 单行本 / 其他），默认优先 default
-    final groups = await _fetchGroups(comic.pw);
-    var group = 'default';
-    if (groups.isNotEmpty) {
-      group = groups.any((g) => g.key == 'default')
-          ? 'default'
-          : groups.first.key;
+  Future<ComicDetail?> detail(Comic comic) async {
+    final pw = comic.pw.trim();
+    if (pw.isEmpty) return null;
+    final data = await _fetchComic2(pw);
+    return data.detail;
+  }
+
+  @override
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async {
+    // 1) 详情拿版本分组（全部 / 单行本 / 其它汉化版 …），未指定时优先「全部」分组
+    final data = await _fetchComic2(comic.pw);
+    final groups = data.groups;
+    final wanted = group.trim();
+    String active;
+    if (wanted.isNotEmpty && groups.any((g) => g.key == wanted)) {
+      active = wanted;
+    } else {
+      final all = groups.where((g) => g.name == _allGroupName);
+      active = all.isNotEmpty
+          ? all.first.key
+          : (groups.isNotEmpty ? groups.first.key : 'default');
     }
+    final groupPath = active;
 
     // 2) 拉目录（按 total 翻页，避免长作品只拿到前 100 话）；结果缓存 5 分钟
-    final cacheKey = '${comic.pw}|$group';
+    final cacheKey = '${comic.pw}|$groupPath';
     final cachedList = _cached(_chaptersCache, cacheKey);
     List<Chapter> all;
     if (cachedList != null) {
@@ -946,7 +1026,7 @@ class CopymangaSource extends ComicSource {
       while (offset < total && guard < 40) {
         guard++;
         final root = await _get(
-          '/api/v3/comic/${comic.pw}/group/$group/chapters',
+          '/api/v3/comic/${comic.pw}/group/$groupPath/chapters',
           params: [
             const MapEntry('limit', '$pageSize'),
             MapEntry('offset', '$offset'),
@@ -978,9 +1058,14 @@ class CopymangaSource extends ComicSource {
     }
 
     final note = StringBuffer();
-    if (groups.length > 1) note.write('共有 ${groups.length} 个分组，已取「$group」。');
-    if (all.length <= 3) note.write(' 章节很少，可能是新作或下架中。');
-    return ChapterList(items: all, note: note.toString().trim(), lang: 'zh');
+    if (all.length <= 3) note.write('章节很少，可能是新作或下架中。');
+    return ChapterList(
+      items: all,
+      note: note.toString().trim(),
+      lang: 'zh',
+      groups: groups,
+      activeGroup: active,
+    );
   }
 
   @override
@@ -1090,6 +1175,8 @@ class CopymangaSource extends ComicSource {
     return pairs.map((e) => e.value).toList();
   }
 }
+
+typedef _Comic2Data = ({ComicDetail detail, List<ChapterGroup> groups});
 
 class _Timed<T> {
   final T value;

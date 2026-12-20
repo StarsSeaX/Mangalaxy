@@ -353,7 +353,17 @@ class MangaDexSource extends ComicSource {
   }
 
   @override
-  Future<ChapterList> chapters(Comic comic) async {
+  Future<ComicDetail?> detail(Comic comic) async {
+    final d = ComicDetail(
+      status: normalizeStatusText(comic.status),
+      brief: comic.brief,
+      tags: comic.tags,
+    );
+    return d.isEmpty ? null : d;
+  }
+
+  @override
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async {
     final zh = await _fetchFeed(comic.pw, 'zh');
     if (zh.isNotEmpty) {
       final note = zh.length <= 3
