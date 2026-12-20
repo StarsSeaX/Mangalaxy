@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载最新版本
+    url: https://github.com/StarsSeaX/Mangalaxy/releases/latest
+    about: 获取最新安装包与更新说明
+  - name: 使用说明与功能简介
+    url: https://github.com/StarsSeaX/Mangalaxy/blob/main/README.md
+    about: 查看功能介绍、界面预览、构建方式与数据源说明
+  - name: 贡献指南
+    url: https://github.com/StarsSeaX/Mangalaxy/blob/main/CONTRIBUTING.md
+    about: 了解如何反馈问题与提交代码

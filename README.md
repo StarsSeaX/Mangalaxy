@@ -144,11 +144,16 @@ examples/                      示例源配置
 docs/screenshots/              README 界面预览截图与吉祥物图标
 docs/social-preview.jpg        GitHub 仓库社交预览图
 test/                          单元测试与组件测试
+tool/                          真网只读冒烟脚本
+.github/                       Issue 模板、PR 模板与 CI 工作流
 ```
 
 ## 贡献
 
-欢迎参与改进，提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎参与改进：提交 Issue 请使用仓库内的 Issue 模板，提交代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。
+
+- 问题反馈：[新建 Issue](https://github.com/StarsSeaX/Mangalaxy/issues/new/choose)
+- 安全漏洞：请按 [安全策略](SECURITY.md) 私下报告，不要公开提交
 
 ## 免责声明
 

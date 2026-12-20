@@ -13,6 +13,7 @@ body:
     id: solution
     attributes:
       label: 期望的方案
+      placeholder: 希望如何改进？如涉及界面，可描述页面布局或交互
     validations:
       required: true
   - type: textarea

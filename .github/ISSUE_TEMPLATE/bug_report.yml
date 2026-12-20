@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: 应用版本
-      placeholder: 例如 1.0.0
+      placeholder: 例如 1.3.1（在「我的」页面查看）
     validations:
       required: true
   - type: input
@@ -14,6 +14,35 @@ body:
     attributes:
       label: 设备与系统
       placeholder: 例如 Xiaomi 14 / Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: 使用的数据源
+      options:
+        - 拷贝漫画（接口版）
+        - 拷贝漫画（网页版）
+        - MangaDex
+        - 自定义数据源
+        - 不涉及
+        - 不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题涉及的页面
+      options:
+        - 发现 / 搜索
+        - 排行榜
+        - 书架
+        - 详情页
+        - 阅读页 / 章节评论
+        - 下载 / 缓存
+        - 数据源管理
+        - 我的 / 更新
+        - 其他
     validations:
       required: true
   - type: textarea
@@ -27,12 +56,13 @@ body:
     id: expected
     attributes:
       label: 预期结果与实际结果
+      description: 如有界面问题请附截图；如出现错误提示请尽量完整粘贴提示文字
     validations:
       required: true
   - type: textarea
     id: extra
     attributes:
       label: 补充信息
-      description: 错误提示、截图或日志（请先移除个人隐私信息）
+      description: 错误提示、截图、录屏或日志（请先移除个人隐私信息）
     validations:
       required: false
