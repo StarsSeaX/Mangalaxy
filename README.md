@@ -4,6 +4,7 @@
   <p>基于 Flutter 开发的 Android 漫画阅读器 · 多数据源聚合 · 纯净阅读体验</p>
   <p>
     <a href="https://github.com/StarsSeaX/Mangalaxy/releases/latest"><img src="https://img.shields.io/github/v/release/StarsSeaX/Mangalaxy?style=flat-square&color=7b8cff&label=release" alt="最新版本"></a>
+    <a href="https://github.com/StarsSeaX/Mangalaxy/actions/workflows/ci.yml"><img src="https://github.com/StarsSeaX/Mangalaxy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <img src="https://img.shields.io/badge/Android-7.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+">
     <img src="https://img.shields.io/badge/Flutter-3.50%2B-54c5f8?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.50+">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/StarsSeaX/Mangalaxy?style=flat-square&color=7b8cff" alt="MIT License"></a>
