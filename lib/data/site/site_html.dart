@@ -201,8 +201,9 @@ class SiteHtml {
     final r = raw.trim();
     if (r.isEmpty) return '';
     if (r.toLowerCase().startsWith('http://') ||
-        r.toLowerCase().startsWith('https://'))
+        r.toLowerCase().startsWith('https://')) {
       return r;
+    }
     final b = Uri.tryParse(base.trim());
     if (b == null || b.host.isEmpty) return '';
     try {
@@ -432,8 +433,9 @@ class SiteHtml {
         _qs(container, '.exemptComicItem-txt-span')?.text,
       );
       for (final prefix in const ['作者：', '作者:']) {
-        if (textAuthor.startsWith(prefix))
+        if (textAuthor.startsWith(prefix)) {
           textAuthor = textAuthor.substring(prefix.length);
+        }
       }
       author = textAuthor.trim();
     }

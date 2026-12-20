@@ -496,8 +496,9 @@ class LocalStore extends ChangeNotifier {
 
     final oldKey = _progressKeyOf(from.pw, from.sourceId);
     Progress? oldP = _progress.remove(oldKey);
-    if (oldP == null && from.sourceId.isNotEmpty)
+    if (oldP == null && from.sourceId.isNotEmpty) {
       oldP = _progress.remove(from.pw);
+    }
     if (oldP == null && oldKey != from.pw) oldP = _progress.remove(from.pw);
     if (oldP != null) {
       _progress[_progressKeyOf(to.pw, to.sourceId)] = oldP;
