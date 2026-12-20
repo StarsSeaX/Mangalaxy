@@ -38,6 +38,25 @@ class Comic {
     this.year = 0,
   });
 
+  /// 把详情补充信息（状态 / 简介 / 标签）合并进当前快照；详情缺的字段沿用已有值。
+  Comic withDetail(ComicDetail d) {
+    if (d.isEmpty) return this;
+    return Comic(
+      pw: pw,
+      name: name,
+      cover: cover,
+      author: author,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      authorKeys: authorKeys,
+      popular: popular,
+      brief: d.brief.isNotEmpty ? d.brief : brief,
+      status: d.status.isNotEmpty ? normalizeStatusText(d.status) : status,
+      tags: d.tags.isNotEmpty ? d.tags : tags,
+      year: year,
+    );
+  }
+
   /// 复制一份并绑定数据源（书架 / 浏览历史用）。
   Comic withSource(String sourceId, {String sourceName = ''}) => Comic(
     pw: pw,

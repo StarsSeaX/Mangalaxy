@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/comic_source.dart';
@@ -63,6 +65,12 @@ class _ShelfPageState extends State<ShelfPage>
   String _filter = 'all';
   String _sort = 'recent';
   String? _continuingPw;
+
+  /// 旧书架记录没有连载状态：进入书架时逐条补拉详情并回写，失败过一段时间再重试。
+  static const int _statusSyncRetryMs = 10 * 60 * 1000;
+  final Map<String, int> _statusSyncTriedAt = {};
+  bool _syncingStatus = false;
+  bool _statusSyncScheduled = false;
 
   /// 当前展示的条目（每次 build 计算，供手势回调使用）。
   List<_ShelfEntry> _entries = const [];
@@ -181,14 +189,75 @@ class _ShelfPageState extends State<ShelfPage>
     return out;
   }
 
+  String _entryKey(_ShelfEntry e) => '${e.sourceId}|${e.comic.pw}';
+
+  bool _needsStatus(_ShelfEntry e, int now) =>
+      e.comic.status.isEmpty &&
+      e.source != null &&
+      e.comic.pw.isNotEmpty &&
+      now - (_statusSyncTriedAt[_entryKey(e)] ?? 0) > _statusSyncRetryMs;
+
+  /// 排一次后台状态补全（在帧后执行，不阻塞界面）。
+  void _scheduleStatusSync(List<_ShelfEntry> all) {
+    if (_syncingStatus || _statusSyncScheduled) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final pending = all.where((e) => _needsStatus(e, now)).toList();
+    if (pending.isEmpty) return;
+    _statusSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _statusSyncScheduled = false;
+      if (!mounted || _syncingStatus) return;
+      unawaited(_syncMissingStatuses(pending));
+    });
+  }
+
+  /// 逐条调用各源详情补连载状态（接口有限流风险，串行并留小间隔）。
+  Future<void> _syncMissingStatuses(List<_ShelfEntry> pending) async {
+    if (_syncingStatus) return;
+    _syncingStatus = true;
+    if (mounted) setState(() {});
+    try {
+      // 串行逐条查询（每次真实请求本身有网络耗时，天然错开），降低源站限流概率。
+      for (final e in pending) {
+        if (!mounted) break;
+        final src = e.source;
+        if (src == null) continue;
+        _statusSyncTriedAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
+        if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) continue;
+        try {
+          final d = await src.detail(e.comic);
+          if (d == null || d.isEmpty) continue;
+          widget.store.updateShelfComic(e.comic.withDetail(d));
+        } catch (_) {
+          // 单条失败（限流 / 网络）不打断其它作品，下次进入书架或点重试再补
+        }
+      }
+    } finally {
+      _syncingStatus = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _retryStatusSync() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final all = _allEntries(widget.store);
+    for (final e in all) {
+      if (e.comic.status.isEmpty) _statusSyncTriedAt.remove(_entryKey(e));
+    }
+    final pending = all.where((e) => _needsStatus(e, now)).toList();
+    if (pending.isEmpty || _syncingStatus) return;
+    unawaited(_syncMissingStatuses(pending));
+  }
+
   bool _matchesFilter(_ShelfEntry e) {
+    final status = normalizeStatusText(e.comic.status);
     switch (_filter) {
       case 'reading':
         return e.progress != null;
       case 'ongoing':
-        return e.comic.status.contains('连载');
+        return status.contains('连载');
       case 'completed':
-        return e.comic.status.contains('完');
+        return status.contains('完');
       default:
         return true;
     }
@@ -236,8 +305,12 @@ class _ShelfPageState extends State<ShelfPage>
   int _countFor(List<_ShelfEntry> all, String filter) {
     return switch (filter) {
       'reading' => all.where((e) => e.progress != null).length,
-      'ongoing' => all.where((e) => e.comic.status.contains('连载')).length,
-      'completed' => all.where((e) => e.comic.status.contains('完')).length,
+      'ongoing' => all
+          .where((e) => normalizeStatusText(e.comic.status).contains('连载'))
+          .length,
+      'completed' => all
+          .where((e) => normalizeStatusText(e.comic.status).contains('完'))
+          .length,
       _ => all.length,
     };
   }
@@ -535,6 +608,7 @@ class _ShelfPageState extends State<ShelfPage>
       builder: (context, _) {
         final store = widget.store;
         final all = _allEntries(store);
+        _scheduleStatusSync(all);
         final entries = _visibleEntries(all);
         // 3D 书架按参考实现把「最近在读」的书提到最前并标绿（网格/列表仍用原排序）。
         final shelfSlots = buildShelf3dShelfEntries<_ShelfEntry>(
@@ -580,22 +654,26 @@ class _ShelfPageState extends State<ShelfPage>
             ),
             if (all.isNotEmpty)
               SliverToBoxAdapter(child: _filterRail(all, palette, scheme)),
+            if (_syncingStatus)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.all(Radius.circular(2)),
+                    child: LinearProgressIndicator(
+                      key: ValueKey('shelf-status-loading'),
+                      minHeight: 3,
+                    ),
+                  ),
+                ),
+              ),
             if (all.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyBox('书架还是空的'),
               )
             else if (entries.isEmpty)
-              SliverToBoxAdapter(
-                child: EmptyBox(
-                  '没有符合「${_filterLabel(_filter)}」条件的作品',
-                  actionLabel: '查看全部',
-                  onAction: () => setState(() {
-                    _filter = 'all';
-                    _resetFocus();
-                  }),
-                ),
-              )
+              SliverToBoxAdapter(child: _filterEmpty(all))
             else if (view == 'shelf')
               SliverToBoxAdapter(
                 child: _shelfSection(
@@ -631,6 +709,41 @@ class _ShelfPageState extends State<ShelfPage>
           ],
         );
       },
+    );
+  }
+
+  /// 筛选结果为空：正在补连载状态时显示加载；有作品状态未知时提供重试入口。
+  Widget _filterEmpty(List<_ShelfEntry> all) {
+    final statusFilter = _filter == 'ongoing' || _filter == 'completed';
+    if (statusFilter && _syncingStatus) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 44),
+        child: Center(
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(strokeWidth: 2.6),
+          ),
+        ),
+      );
+    }
+    final unknown = statusFilter
+        ? all.where((e) => e.comic.status.isEmpty).length
+        : 0;
+    if (unknown > 0) {
+      return EmptyBox(
+        '有 $unknown 部作品还没获取到连载状态',
+        actionLabel: '重新获取',
+        onAction: _retryStatusSync,
+      );
+    }
+    return EmptyBox(
+      '没有符合「${_filterLabel(_filter)}」条件的作品',
+      actionLabel: '查看全部',
+      onAction: () => setState(() {
+        _filter = 'all';
+        _resetFocus();
+      }),
     );
   }
 
@@ -766,7 +879,7 @@ class _ShelfPageState extends State<ShelfPage>
 
   String _filterFilledLabel(List<_ShelfEntry> all, String filter) {
     final base = _filterLabel(filter);
-    if (filter == 'reading') {
+    if (filter == 'reading' || filter == 'ongoing' || filter == 'completed') {
       final n = _countFor(all, filter);
       if (n > 0) return '$base ($n)';
     }
@@ -915,7 +1028,7 @@ class _ShelfPageState extends State<ShelfPage>
     final subtitle = p == null
         ? (c.author.isNotEmpty ? '${c.author} · 尚未开始阅读' : '尚未开始阅读')
         : '读到 ${p.chapterName.isEmpty ? '上次章节' : p.chapterName} · 第 ${p.page + 1} 页';
-    final status = c.status.isEmpty ? '' : statusName(c.status);
+    final status = c.status.isEmpty ? '' : normalizeStatusText(c.status);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),

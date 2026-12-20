@@ -7,10 +7,18 @@ import 'package:crypto/crypto.dart';
 import '../models.dart';
 import 'comic_source.dart';
 import 'comment_parser.dart';
+import 'copymanga_site_source.dart';
 import 'http.dart';
 import 'site/copy_directory.dart';
 import 'source_config.dart';
 import 'source_fingerprint.dart';
+
+/// 端口 / 目录 / 明细的测试注入钩子（生产走真实 v3 接口）。
+typedef CopyPagesFetcher =
+    Future<List<PageImage>> Function(Comic comic, Chapter chapter);
+typedef CopyChaptersFetcher =
+    Future<ChapterList> Function(Comic comic, {String group});
+typedef CopyDetailFetcher = Future<ComicDetail?> Function(Comic comic);
 
 /// 拷贝漫画（copymanga）v3 数据源。
 ///
@@ -22,10 +30,23 @@ import 'source_fingerprint.dart';
 ///
 /// 候选节点顺序：上次成功节点 → network2 动态节点 → 静态节点池；
 /// 探活与失败降级并发进行；敏感结果（分组 / 章节 / 页图）缓存 5 分钟；
-/// 完整头被限流时发现与搜索改用精简头兜底。
+/// 完整头被限流时发现与搜索改用精简头兜底；
+/// 接口被源站临时限制（code 210 反盗版 / 风控冷却）时，详情、目录与页图自动改走网页密文通道。
 class CopymangaSource extends ComicSource {
-  CopymangaSource(this.cfg)
-    : _hosts = cfg.hosts.isEmpty ? const [defaultHost] : cfg.hosts {
+  CopymangaSource(
+    this.cfg, {
+    CopymangaSiteSource? webFallback,
+    CopyPagesFetcher? apiPages,
+    CopyChaptersFetcher? apiChapters,
+    CopyDetailFetcher? apiDetail,
+  }) : _hosts = cfg.hosts.isEmpty ? const [defaultHost] : cfg.hosts,
+       _webOverride = webFallback,
+       // ignore: prefer_initializing_formals
+       _apiPages = apiPages,
+       // ignore: prefer_initializing_formals
+       _apiChapters = apiChapters,
+       // ignore: prefer_initializing_formals
+       _apiDetail = apiDetail {
     _activeHost = _hosts.first;
     final rnd = math.Random.secure();
     _deviceInfo =
@@ -54,6 +75,26 @@ class CopymangaSource extends ComicSource {
   late final String _deviceInfo;
   late final String _deviceId;
   late final String _pseudoId;
+
+  // ---------------- 网页通道兜底 ----------------
+
+  final CopymangaSiteSource? _webOverride;
+  final CopyPagesFetcher? _apiPages;
+  final CopyChaptersFetcher? _apiChapters;
+  final CopyDetailFetcher? _apiDetail;
+  CopymangaSiteSource? _webChannel;
+  CopymangaSiteSource get _web =>
+      _webOverride ??
+      (_webChannel ??=
+          SourceFactory.build(BuiltInSources.copymangaWeb)
+              as CopymangaSiteSource);
+
+  /// 接口被源站临时限制后，一段时间内直接优先走网页通道，避免每次白等接口失败。
+  static const int _fallbackCooldownMs = 180000;
+  int _apiBlockedUntil = 0;
+  bool get _apiCoolingDown => _now < _apiBlockedUntil;
+  void _markApiBlocked() => _apiBlockedUntil = _now + _fallbackCooldownMs;
+  void _clearApiBlocked() => _apiBlockedUntil = 0;
 
   String lastError = '';
   String get lastHost => _activeHost;
@@ -981,28 +1022,103 @@ class CopymangaSource extends ComicSource {
         '详情接口没有返回作品（官方接口限流/返回空数据，或该作品已下架）——等几分钟或换网络再试',
       );
     }
+    _clearApiBlocked();
     final parsed = parseComic2(root);
     _putCache<_Comic2Data>(_detailCache, pw, parsed);
     return parsed;
+  }
+
+  Future<ComicDetail?> _detailFromApi(Comic comic) async {
+    final data = await _fetchComic2(comic.pw.trim());
+    return data.detail;
   }
 
   @override
   Future<ComicDetail?> detail(Comic comic) async {
     final pw = comic.pw.trim();
     if (pw.isEmpty) return null;
-    final data = await _fetchComic2(pw);
-    return data.detail;
+    if (!_apiCoolingDown) {
+      try {
+        return await (_apiDetail ?? _detailFromApi)(comic);
+      } on RiskControlException {
+        _markApiBlocked();
+      } catch (_) {
+        // 接口异常（限流 / 被拒 / 网络）：改用网页通道读取详情
+      }
+    }
+    try {
+      final d = await _web.detail(comic);
+      if (d != null && !d.isEmpty) return d;
+    } catch (_) {
+      // 网页通道也不可用：返回 null，由界面回退到列表里的简介 / 标签
+    }
+    _clearApiBlocked();
+    return null;
   }
 
   @override
   Future<ChapterList> chapters(Comic comic, {String group = ''}) async {
+    Object? apiErr;
+    if (!_apiCoolingDown) {
+      try {
+        return await (_apiChapters ?? _chaptersFromApi)(comic, group: group);
+      } on RiskControlException catch (e) {
+        apiErr = e;
+        _markApiBlocked();
+      } catch (e) {
+        apiErr = e;
+      }
+    }
+    try {
+      return await _chaptersFromWeb(comic, group: group);
+    } catch (webErr) {
+      _clearApiBlocked();
+      if (apiErr != null) {
+        final a = apiErr is SourceException
+            ? apiErr.message
+            : describeError(apiErr);
+        final w = webErr is SourceException
+            ? webErr.message
+            : describeError(webErr);
+        throw SourceException('$a；网页通道兜底也失败：$w');
+      }
+      rethrow;
+    }
+  }
+
+  /// 网页通道目录兜底：章节 ID 与接口版一致；把接口分组 key 翻成网页分组名。
+  Future<ChapterList> _chaptersFromWeb(Comic comic, {String group = ''}) async {
+    var wanted = group.trim();
+    if (wanted.isNotEmpty) {
+      final cached = _cached(_detailCache, comic.pw);
+      if (cached != null) {
+        for (final g in cached.groups) {
+          if (g.key == wanted) {
+            wanted = g.name;
+            break;
+          }
+        }
+      }
+    }
+    return _web.chapters(comic, group: wanted);
+  }
+
+  Future<ChapterList> _chaptersFromApi(
+    Comic comic, {
+    String group = '',
+  }) async {
     // 1) 详情拿版本分组（全部 / 单行本 / 其它汉化版 …），未指定时优先「全部」分组
     final data = await _fetchComic2(comic.pw);
     final groups = data.groups;
     final wanted = group.trim();
     String active;
-    if (wanted.isNotEmpty && groups.any((g) => g.key == wanted)) {
-      active = wanted;
+    final hit = wanted.isEmpty
+        ? const <ChapterGroup>[]
+        : groups
+              .where((g) => g.key == wanted || g.name == wanted)
+              .toList();
+    if (hit.isNotEmpty) {
+      active = hit.first.key;
     } else {
       final all = groups.where((g) => g.name == _allGroupName);
       active = all.isNotEmpty
@@ -1053,6 +1169,7 @@ class CopymangaSource extends ComicSource {
           '目录接口没有返回章节（官方接口限流/返回空数据，或该作品已下架）——等几分钟或换网络再试',
         );
       }
+      _clearApiBlocked();
       _putCache(_chaptersCache, cacheKey, acc);
       all = acc;
     }
@@ -1068,11 +1185,7 @@ class CopymangaSource extends ComicSource {
     );
   }
 
-  @override
-  Future<List<PageImage>> pages(Comic comic, Chapter chapter) async {
-    final key = '${comic.pw}|${chapter.cid}';
-    final hit = _cached(_pagesCache, key);
-    if (hit != null) return hit;
+  Future<List<PageImage>> _pagesFromApi(Comic comic, Chapter chapter) async {
     final root = await _get(
       '/api/v3/comic/${comic.pw}/chapter2/${chapter.cid}',
       params: const [
@@ -1104,10 +1217,68 @@ class CopymangaSource extends ComicSource {
         '页图接口返回的页图列表为空（官方接口限流或章节数据异常）——等几分钟或换网络再试',
       );
     }
-    final pages = [
+    _clearApiBlocked();
+    return [
       for (var i = 0; i < ordered.length; i++)
         PageImage(index: i, url: ordered[i]),
     ];
+  }
+
+  /// 网页密文通道兜底：接口被源站临时限制时仍能拿到同一话页图（同一 CDN、同一页序）。
+  Future<List<PageImage>?> _pagesFromWeb(Comic comic, Chapter chapter) async {
+    try {
+      final list = await _web.pages(comic, chapter);
+      if (list.isEmpty) return null;
+      return [
+        for (var i = 0; i < list.length; i++)
+          PageImage(index: i, url: list[i].url),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<PageImage>> pages(Comic comic, Chapter chapter) async {
+    final key = '${comic.pw}|${chapter.cid}';
+    final hit = _cached(_pagesCache, key);
+    if (hit != null) return hit;
+
+    final injectApi = _apiPages;
+    Future<List<PageImage>> fromApi() async {
+      final list = await (injectApi != null
+          ? injectApi(comic, chapter)
+          : _pagesFromApi(comic, chapter));
+      if (list.isEmpty) {
+        throw const RiskControlException(
+          '页图接口返回的页图列表为空（官方接口限流或章节数据异常）——等几分钟或换网络再试',
+        );
+      }
+      return list;
+    }
+
+    List<PageImage> pages;
+    if (_apiCoolingDown) {
+      final web = await _pagesFromWeb(comic, chapter);
+      if (web != null) {
+        pages = web;
+      } else {
+        _clearApiBlocked();
+        pages = await fromApi();
+      }
+    } else {
+      try {
+        pages = await fromApi();
+      } catch (apiErr) {
+        if (apiErr is RiskControlException) _markApiBlocked();
+        final web = await _pagesFromWeb(comic, chapter);
+        if (web == null) {
+          if (apiErr is SourceException) rethrow;
+          throw SourceException(describeError(apiErr));
+        }
+        pages = web;
+      }
+    }
     _putCache(_pagesCache, key, pages);
     return pages;
   }

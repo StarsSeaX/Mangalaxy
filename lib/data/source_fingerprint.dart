@@ -79,8 +79,16 @@ class SourceFingerprint {
     final message = '${root['message'] ?? ''}';
     if (code != 200) {
       if (code == kRiskControlCode) {
-        // 210 既是风控码，也被源站拿来返回参数校验错误（如「請確認輸入值小於或等於 30」）。
+        // 210 既是风控码，也被源站拿来返回参数校验错误（如「請確認輸入值小於或等於 30」）
+        // 和反盗版 / 旧客户端限制（「請到官網更新最新APP…破解版本…等待1小時」）。
+        final antiCrack =
+            message.contains('破解') ||
+            message.contains('最新APP') ||
+            message.contains('最新app') ||
+            message.contains('最新版APP') ||
+            message.contains('最新版本');
         final looksRisk =
+            antiCrack ||
             message.isEmpty ||
             message.contains('風控') ||
             message.contains('风控') ||
@@ -92,7 +100,9 @@ class SourceFingerprint {
             message.contains('冷却');
         if (looksRisk) {
           return Envelope.fail(
-            '源站风控冷却中（同 IP 被判定过异常，约 1 小时自动解除）：$message',
+            antiCrack
+                ? '源站暂时限制了访问（提示更新正版 APP / 检测到破解版，通常等待约 1 小时自动解除）：$message'
+                : '源站风控冷却中（同 IP 被判定过异常，约 1 小时自动解除）：$message',
             riskControl: true,
           );
         }

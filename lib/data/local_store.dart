@@ -419,6 +419,62 @@ class LocalStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 用较新的作品快照（详情里的状态 / 简介 / 标签等）更新书架里的同一条记录。
+  /// 空字段不覆盖已有值；内容没变化返回 false 且不触发通知。
+  bool updateShelfComic(Comic updated) {
+    var i = _shelf.indexWhere(
+      (x) => x.pw == updated.pw && x.sourceId == updated.sourceId,
+    );
+    if (i < 0) {
+      i = _shelf.indexWhere(
+        (x) =>
+            x.pw == updated.pw &&
+            (x.sourceId.isEmpty || updated.sourceId.isEmpty),
+      );
+    }
+    if (i < 0) return false;
+    final old = _shelf[i];
+    final merged = Comic(
+      pw: old.pw,
+      name: updated.name.isNotEmpty ? updated.name : old.name,
+      cover: updated.cover.isNotEmpty ? updated.cover : old.cover,
+      author: updated.author.isNotEmpty ? updated.author : old.author,
+      sourceId: old.sourceId.isNotEmpty ? old.sourceId : updated.sourceId,
+      sourceName: old.sourceName.isNotEmpty
+          ? old.sourceName
+          : updated.sourceName,
+      authorKeys: updated.authorKeys.isNotEmpty
+          ? updated.authorKeys
+          : old.authorKeys,
+      popular: updated.popular > 0 ? updated.popular : old.popular,
+      brief: updated.brief.isNotEmpty ? updated.brief : old.brief,
+      status: normalizeStatusText(
+        updated.status.isNotEmpty ? updated.status : old.status,
+      ),
+      tags: updated.tags.isNotEmpty ? updated.tags : old.tags,
+      year: updated.year > 0 ? updated.year : old.year,
+    );
+    if (_sameComicSnapshot(old, merged)) return false;
+    _shelf[i] = merged;
+    _saveShelf();
+    notifyListeners();
+    return true;
+  }
+
+  static bool _sameComicSnapshot(Comic a, Comic b) =>
+      a.pw == b.pw &&
+      a.name == b.name &&
+      a.cover == b.cover &&
+      a.author == b.author &&
+      a.sourceId == b.sourceId &&
+      a.sourceName == b.sourceName &&
+      a.popular == b.popular &&
+      a.brief == b.brief &&
+      a.status == b.status &&
+      a.year == b.year &&
+      a.authorKeys.join('\u0001') == b.authorKeys.join('\u0001') &&
+      a.tags.join('\u0001') == b.tags.join('\u0001');
+
   /// 把书架 / 历史 / 进度里属于 [from] 的记录迁移到 [to]（换源或重新关联数据源时用）。
   /// 返回是否真的改动了数据。
   bool migrateComic(Comic from, Comic to) {

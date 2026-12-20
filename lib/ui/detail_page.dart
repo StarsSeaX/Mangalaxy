@@ -114,12 +114,24 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 已加载详情（状态 / 简介 / 标签）后的漫画快照：写书架 / 历史时一起存下，
+  /// 这样书架按连载中 / 已完结筛选不需要再回源。
+  Comic get _enrichedComic {
+    final d = _detail;
+    if (d == null || d.isEmpty) return _comic;
+    return _comic.withDetail(d);
+  }
+
   /// 详情补充信息与目录并行加载；失败只保留列表数据里的简介 / 标签，不打断目录。
   Future<void> _loadDetail(ComicSource src) async {
     try {
       final d = await src.detail(_comic);
       if (!mounted || src != _src || d == null || d.isEmpty) return;
       setState(() => _detail = d);
+      // 已在书架：把详情里的状态 / 简介 / 标签同步回书架记录
+      if (widget.store.inShelf(_comic.pw, sourceId: _sourceId)) {
+        widget.store.updateShelfComic(_enrichedComic);
+      }
     } catch (_) {
       // 详情接口限流等情况：静默忽略
     }
@@ -140,7 +152,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _toggleShelf() {
-    final added = widget.store.toggleShelf(_comic);
+    final added = widget.store.toggleShelf(_enrichedComic);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(added ? '已加入书架' : '已移出书架'),
@@ -184,7 +196,7 @@ class _DetailPageState extends State<DetailPage> {
         .push(
           MaterialPageRoute(
             builder: (_) => ReaderPage(
-              comic: _comic,
+              comic: _enrichedComic,
               chapter: chapter,
               chapterIndex: idx < 0 ? 0 : idx,
               chapters: _chapters,

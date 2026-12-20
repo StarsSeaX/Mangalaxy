@@ -39,6 +39,17 @@ void main() {
       expect(r.reason, contains('风控'));
     });
 
+    test('code 210 反盗版 / 旧版客户端限制 → 风控而非参数错误', () {
+      final r = SourceFingerprint.parseEnvelope(
+        '{"code":210,"message":"請到官網更新最新APP(https://www.copy4000.com/download), 您或您身邊的人曾經下載過破解版本的拷貝漫畫，請下載安裝正版之後等待1小時，限制會自動解除。","results":{"detail":"請到官網更新最新APP"}}',
+      );
+      expect(r.ok, isFalse);
+      expect(r.riskControl, isTrue);
+      expect(r.paramError, isFalse);
+      expect(r.reason, contains('限制了访问'));
+      expect(r.reason, contains('最新APP'));
+    });
+
     test('code 210 参数校验错误（limit 超 30）→ 参数错误而非风控', () {
       final r = SourceFingerprint.parseEnvelope(
         '{"code":210,"message":"Error: 請確認輸入值小於或等於 30。","results":{"detail":"Error: 請確認輸入值小於或等於 30。"}}',
