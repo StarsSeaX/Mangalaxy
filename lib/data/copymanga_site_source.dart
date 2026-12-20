@@ -307,10 +307,60 @@ class CopymangaSiteSource extends ComicSource {
     if (type == SearchType.author) {
       return _searchByAuthor(query, offset, limit);
     }
+    if (type == SearchType.tag) {
+      return searchTag(query, offset, limit);
+    }
     final page = await _withHosts(
       (c, _) => c.search(query, offset: offset, limit: limit, qType: ''),
     );
     return page.items.map(_toComic).toList();
+  }
+
+  static final RegExp _slugRe = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+  /// 按单个题材标签浏览：标签名（如「愛情」/「校园」）先映射到 `theme` 的 path_word，
+  /// 再按 `/comics?theme=<path_word>&ordering=-popular` 翻页。
+  @override
+  Future<List<Comic>> searchTag(String tag, int offset, int limit) async {
+    final name = tag.trim();
+    if (name.isEmpty) return const [];
+    var value = '';
+    try {
+      final catalog = await filterCatalog();
+      final norm = normalizeTagName(name);
+      for (final g in catalog.groups) {
+        if (g.key != 'theme') continue;
+        for (final o in g.options) {
+          if (o.value == name) {
+            value = o.value;
+            break;
+          }
+        }
+        if (value.isEmpty) {
+          for (final o in g.options) {
+            if (o.label == name || normalizeTagName(o.label) == norm) {
+              value = o.value;
+              break;
+            }
+          }
+        }
+        if (value.isNotEmpty) break;
+      }
+    } catch (_) {
+      // 筛选目录不可用时，若本身像 path_word 仍可尝试
+    }
+    if (value.isEmpty) {
+      if (!_slugRe.hasMatch(name)) return const [];
+      value = name;
+    }
+    final cards = await _withHosts(
+      (c, _) => c.browse(
+        {'theme': value, 'ordering': '-popular'},
+        offset,
+        limit,
+      ),
+    );
+    return cards.map(_toComic).toList();
   }
 
   @override

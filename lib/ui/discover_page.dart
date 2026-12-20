@@ -25,6 +25,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _onlyChinese = true;
   SearchType _searchType = SearchType.title;
 
+  /// 标签搜索：选择中的标签（可多选）与已提交生效的标签组合。
+  final List<String> _selectedTags = [];
+  List<String> _tagQuery = const [];
+
   /// 搜索历史默认折叠，点「展开」才显示全部历史词。
   bool _historyExpanded = false;
   final List<Comic> _items = [];
@@ -76,6 +80,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (pos.maxScrollExtent - pos.pixels <= 500) {
       _load(reset: false);
     }
+  }
+
+  /// 当前生效的是文本搜索（作品名 / 作者名）。
+  bool get _textSearchActive =>
+      _submitted.isNotEmpty && _searchType != SearchType.tag;
+
+  /// 当前生效的是标签搜索（按已提交的标签组合）。
+  bool get _tagSearchActive =>
+      _searchType == SearchType.tag && _tagQuery.isNotEmpty;
+
+  bool get _searchActive => _textSearchActive || _tagSearchActive;
+
+  /// 当前数据源的题材标签组（标签搜索的可选项）。
+  FilterGroup? _themeTagGroup() {
+    for (final g in _catalog.groups) {
+      if (g.key == 'theme' && g.options.isNotEmpty) return g;
+    }
+    return null;
   }
 
   bool get _hasActiveFilter {
@@ -154,7 +176,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final src = _reg.active();
     try {
       final List<Comic> list;
-      if (_submitted.isNotEmpty) {
+      if (_tagSearchActive) {
+        list = await src.searchTags(_tagQuery, _offset, _pageSize);
+      } else if (_textSearchActive) {
         list = await src.search(_submitted, _offset, _pageSize, type: _searchType);
       } else if (_hasActiveFilter) {
         list = await src.browse(_activeFilterMap, _offset, _pageSize);
@@ -183,8 +207,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _submit(String value) {
     final q = value.trim();
     if (q.isNotEmpty) widget.store.addSearchHistory(q);
-    setState(() => _submitted = q);
+    setState(() {
+      _submitted = q;
+      _tagQuery = const [];
+    });
     _load(reset: true);
+  }
+
+  /// 提交标签搜索：按已选的全部标签取交集查找作品。
+  void _submitTagSearch() {
+    if (_searchType != SearchType.tag || _selectedTags.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _tagQuery = List<String>.of(_selectedTags);
+      _submitted = '';
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _load(reset: true);
+  }
+
+  void _toggleTagSearch(String label) {
+    setState(() {
+      if (!_selectedTags.remove(label)) _selectedTags.add(label);
+    });
   }
 
   void _applyHistory(String q) {
@@ -196,15 +241,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _clearSearch() {
     _queryCtrl.clear();
-    setState(() => _submitted = '');
+    setState(() {
+      _submitted = '';
+      _tagQuery = const [];
+      _selectedTags.clear();
+    });
     _load(reset: true);
   }
 
-  /// 切换「作品名 / 作者名」搜索；已经有搜索词时立刻按新模式重搜。
+  /// 切换「作品名 / 作者名 / 标签」搜索；已有搜索条件时立刻按新模式重搜。
   void _setSearchType(SearchType type) {
     if (_searchType == type) return;
     setState(() => _searchType = type);
-    if (_submitted.isNotEmpty) {
+    if (type == SearchType.tag) {
+      FocusScope.of(context).unfocus();
+    }
+    if (_submitted.isNotEmpty || _tagQuery.isNotEmpty) {
       if (_scroll.hasClients) _scroll.jumpTo(0);
       _load(reset: true);
     }
@@ -253,7 +305,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final showRec = _submitted.isEmpty && !_hasActiveFilter;
+    final showRec = !_searchActive && !_hasActiveFilter;
     final hasFilters = !_catalog.isEmpty;
     return RefreshIndicator(
       onRefresh: () async {
@@ -272,36 +324,43 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 children: [
                   Text('发现', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: scheme.onSurface)),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _queryCtrl,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _submit,
-                    decoration: InputDecoration(
-                      prefixIcon: const Icon(Icons.search),
-                      hintText: _searchType == SearchType.author ? '搜索作者名' : '搜索漫画标题',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                  if (_searchType != SearchType.tag) ...[
+                    TextField(
+                      controller: _queryCtrl,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: _submit,
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.search),
+                        hintText: _searchType == SearchType.author ? '搜索作者名' : '搜索漫画标题',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
+                    const SizedBox(height: 8),
+                  ],
                   Row(
                     children: [
-                      Text('搜索', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-                      const SizedBox(width: 6),
-                      for (final t in SearchType.values) ...[
-                        ChoiceChip(
-                          key: ValueKey('search-type-${t.name}'),
-                          label: Text(t.label, style: const TextStyle(fontSize: 12)),
-                          selected: _searchType == t,
-                          onSelected: (_) => _setSearchType(t),
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text('搜索', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                            for (final t in SearchType.values)
+                              ChoiceChip(
+                                key: ValueKey('search-type-${t.name}'),
+                                label: Text(t.label, style: const TextStyle(fontSize: 12)),
+                                selected: _searchType == t,
+                                onSelected: (_) => _setSearchType(t),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                              ),
+                          ],
                         ),
-                        const SizedBox(width: 6),
-                      ],
-                      const Spacer(),
-                      if (_submitted.isNotEmpty)
+                      ),
+                      if (_submitted.isNotEmpty || _tagQuery.isNotEmpty)
                         TextButton(
                           onPressed: _clearSearch,
                           style: TextButton.styleFrom(
@@ -313,7 +372,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         ),
                     ],
                   ),
-                  if (_submitted.isEmpty) _historySection(scheme),
+                  if (_searchType == SearchType.tag) _tagSearchPanel(scheme),
+                  if (_submitted.isEmpty && _searchType != SearchType.tag)
+                    _historySection(scheme),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -340,16 +401,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ),
           ),
           if (showRec) SliverToBoxAdapter(child: _recommendSection(scheme)),
-          if (_submitted.isEmpty && hasFilters) SliverToBoxAdapter(child: _filterPanel(scheme)),
+          if (!_searchActive && hasFilters)
+            SliverToBoxAdapter(child: _filterPanel(scheme)),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
             sliver: SliverToBoxAdapter(
               child: SectionHeader(
-                _submitted.isNotEmpty
-                    ? (_searchType == SearchType.author ? '作者搜索结果' : '搜索结果')
-                    : _hasActiveFilter
-                        ? '筛选结果'
-                        : (_onlyChinese ? '中文热门' : '全站热门'),
+                _tagSearchActive
+                    ? '标签搜索结果'
+                    : _textSearchActive
+                        ? (_searchType == SearchType.author ? '作者搜索结果' : '搜索结果')
+                        : _hasActiveFilter
+                            ? '筛选结果'
+                            : (_onlyChinese ? '中文热门' : '全站热门'),
                 trailing: _items.isNotEmpty ? '${_items.length} 部' : '',
               ),
             ),
@@ -680,10 +744,132 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return const HintText('没有更多了');
     }
     if (_items.isEmpty && !_loading) {
+      if (_tagSearchActive) {
+        return EmptyBox(
+          _tagQuery.length > 1 ? '没有找到同时包含这些标签的作品' : '没有找到包含该标签的作品',
+        );
+      }
       return EmptyBox(
-        _submitted.isNotEmpty && _searchType == SearchType.author ? '没有找到该作者的作品' : '没有找到相关作品',
+        _textSearchActive && _searchType == SearchType.author ? '没有找到该作者的作品' : '没有找到相关作品',
       );
     }
     return const SizedBox(height: 8);
+  }
+
+  /// 标签搜索模式：题材标签多选面板 + 搜索按钮。
+  Widget _tagSearchPanel(ColorScheme scheme) {
+    final group = _themeTagGroup();
+    final options = group?.options ?? const <FilterOption>[];
+    if (options.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          '当前数据源暂不支持标签搜索',
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
+      );
+    }
+    final expanded = _expandedGroups.contains('tag-search');
+    final collapsible = options.length > _collapsedFilterCount;
+    final visible = collapsible && !expanded
+        ? options.take(_collapsedFilterCount).toList()
+        : options;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.sell_outlined, size: 15, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 5),
+              Text(
+                '标签搜索（可多选，取交集）',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              if (_selectedTags.isNotEmpty)
+                TextButton(
+                  key: const ValueKey('tag-search-clear'),
+                  onPressed: () => setState(() => _selectedTags.clear()),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('清空已选', style: TextStyle(fontSize: 12)),
+                )
+              else
+                const SizedBox(height: 28),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final option in visible)
+                FilterChip(
+                  key: ValueKey('tag-search-${option.value}'),
+                  label: Text(option.label, style: const TextStyle(fontSize: 12)),
+                  selected: _selectedTags.contains(option.label),
+                  onSelected: (_) => _toggleTagSearch(option.label),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                ),
+              if (collapsible)
+                _filterToggleChip(
+                  key: const ValueKey('tag-search-toggle'),
+                  label: expanded ? '收起' : '展开全部',
+                  expanded: expanded,
+                  onTap: () => setState(() {
+                    if (expanded) {
+                      _expandedGroups.remove('tag-search');
+                    } else {
+                      _expandedGroups.add('tag-search');
+                    }
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _selectedTags.isEmpty
+                      ? '选择 1 个或多个标签，点右侧按钮精准搜索'
+                      : '已选 ${_selectedTags.length} 个标签：${_selectedTags.join('、')}',
+                  key: const ValueKey('tag-search-summary'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                key: const ValueKey('tag-search-submit'),
+                onPressed: _selectedTags.isEmpty ? null : _submitTagSearch,
+                icon: const Icon(Icons.search_rounded, size: 16),
+                label: Text(_tagQuery.isEmpty ? '搜索标签' : '重新搜索'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }

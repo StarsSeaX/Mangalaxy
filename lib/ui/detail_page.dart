@@ -55,6 +55,10 @@ class _DetailPageState extends State<DetailPage> {
   String _activeGroup = '';
   bool _switchingGroup = false;
 
+  /// 已选中的作者名 / 标签（可多选，点搜索按钮按已选条件查找相关作品）。
+  final Set<String> _selectedAuthors = {};
+  final Set<String> _selectedTags = {};
+
   @override
   void initState() {
     super.initState();
@@ -220,64 +224,165 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 点作者名：自动按该作者搜索全部作品。
-  void _openAuthor(String author, String authorKey) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SearchResultsPage(
-          store: widget.store,
-          query: author,
-          type: SearchType.author,
-          authorKey: authorKey,
+  /// 作者（可多选）、年份。
+  Widget _metaLine(ColorScheme scheme, Comic c) {
+    final names = splitAuthors(c.author);
+    final metaStyle = TextStyle(fontSize: 12, color: scheme.onSurfaceVariant);
+    final items = <Widget>[];
+    if (names.isEmpty) {
+      items.add(Text('佚名', style: metaStyle));
+    } else {
+      for (final name in names) {
+        items.add(_authorChip(scheme, name));
+      }
+    }
+    if (c.year > 0) items.add(Text('· ${c.year}', style: metaStyle));
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: items,
+    );
+  }
+
+  void _toggleAuthor(String name) {
+    setState(() {
+      if (!_selectedAuthors.remove(name)) _selectedAuthors.add(name);
+    });
+  }
+
+  void _toggleTag(String tag) {
+    setState(() {
+      if (!_selectedTags.remove(tag)) _selectedTags.add(tag);
+    });
+  }
+
+  /// 可点选的作者胶囊：选中高亮，再点取消。
+  Widget _authorChip(ColorScheme scheme, String name) {
+    final selected = _selectedAuthors.contains(name);
+    final fg = selected ? scheme.onPrimaryContainer : scheme.primary;
+    return Material(
+      key: ValueKey('author-select-$name'),
+      color: selected ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _toggleAuthor(name),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected) ...[
+                Icon(Icons.check_rounded, size: 12, color: fg),
+                const SizedBox(width: 2),
+              ],
+              Text(
+                name,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// 作者（可点击）、连载状态、年份。
-  Widget _metaLine(ColorScheme scheme, Comic c) {
+  /// 可点选的标签胶囊：选中高亮，再点取消。
+  Widget _tagChip(ColorScheme scheme, String tag) {
+    final selected = _selectedTags.contains(tag);
+    final fg = selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
+    return Material(
+      key: ValueKey('detail-tag-$tag'),
+      color: selected ? scheme.primaryContainer : Colors.transparent,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _toggleTag(tag),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected) ...[
+                Icon(Icons.check_rounded, size: 12, color: scheme.primary),
+                const SizedBox(width: 2),
+              ],
+              Text(
+                tag,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 当前展示的标签（最多 10 个）。
+  List<String> get _displayTags => _tagList.take(10).toList();
+
+  /// 已选作者（按作品里的作者顺序，带作者标识）。
+  List<({String name, String key})> _selectedAuthorPairs() {
+    final c = _comic;
     final names = splitAuthors(c.author);
     final keys = c.authorKeys;
-    final metaStyle = TextStyle(fontSize: 12, color: scheme.onSurfaceVariant);
-    final linkStyle = TextStyle(
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      color: scheme.primary,
-    );
-    final items = <Widget>[];
-    if (names.isEmpty) {
-      items.add(Text('佚名', style: metaStyle));
-    } else {
-      for (var i = 0; i < names.length; i++) {
-        if (i > 0) items.add(Text(' / ', style: metaStyle));
-        final name = names[i];
-        final key = i < keys.length ? keys[i] : '';
-        items.add(
-          InkWell(
-            key: ValueKey('author-link-$name'),
-            borderRadius: BorderRadius.circular(6),
-            onTap: () => _openAuthor(name, key),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(name, style: linkStyle),
-                  const SizedBox(width: 2),
-                  Icon(Icons.search_rounded, size: 12, color: scheme.primary),
-                ],
-              ),
-            ),
-          ),
-        );
-      }
+    final out = <({String name, String key})>[];
+    for (var i = 0; i < names.length; i++) {
+      final n = names[i];
+      if (!_selectedAuthors.contains(n)) continue;
+      out.add((name: n, key: i < keys.length ? keys[i] : ''));
     }
-    if (c.year > 0) items.add(Text(' · ${c.year}', style: metaStyle));
-    return Wrap(
-      spacing: 0,
-      runSpacing: 2,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: items,
+    return out;
+  }
+
+  /// 已选标签（按展示顺序）。
+  List<String> _selectedTagList() =>
+      [for (final t in _displayTags) if (_selectedTags.contains(t)) t];
+
+  String _selectionSummary() {
+    final authors = _selectedAuthorPairs().map((e) => e.name).toList();
+    final tags = _selectedTagList();
+    if (authors.isEmpty && tags.isEmpty) return '点击作者或标签可多选，再点右侧搜索相关作品';
+    return '已选：${[
+      for (final a in authors) '作者 $a',
+      for (final t in tags) '#$t',
+    ].join('、')}';
+  }
+
+  /// 按已选作者 / 标签组合搜索相关作品。
+  void _searchSelected() {
+    final authors = _selectedAuthorPairs();
+    final tags = _selectedTagList();
+    if (authors.isEmpty && tags.isEmpty) return;
+    final criteria = SearchCriteria(
+      authors: [for (final a in authors) a.name],
+      authorKeys: [for (final a in authors) a.key],
+      tags: tags,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SearchResultsPage(
+          store: widget.store,
+          criteria: criteria,
+        ),
+      ),
     );
   }
 
@@ -723,7 +828,7 @@ class _DetailPageState extends State<DetailPage> {
       if (updated.isNotEmpty) '更新 $updated',
     ].join(' · ');
     final brief = _briefText;
-    final tags = _tagList.take(10).toList();
+    final tags = _displayTags;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
       child: Column(
@@ -789,27 +894,45 @@ class _DetailPageState extends State<DetailPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final tag in tags)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: scheme.outlineVariant),
-                      ),
-                      child: Text(
-                        tag,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
+                  for (final tag in tags) _tagChip(scheme, tag),
                 ],
               ),
             ),
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _selectionSummary(),
+                    key: const ValueKey('detail-selection-summary'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.35,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('detail-search-selected'),
+                  onPressed: (_selectedAuthors.isEmpty && _selectedTags.isEmpty)
+                      ? null
+                      : _searchSelected,
+                  icon: const Icon(Icons.search_rounded, size: 17),
+                  label: const Text('搜索'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 14),
           Row(
             children: [

@@ -237,9 +237,75 @@ class MangaDexSource extends ComicSource {
     final q = query.trim();
     if (q.isEmpty) return const [];
     if (type == SearchType.author) return _searchAuthor(q, offset, limit);
+    if (type == SearchType.tag) return searchTag(q, offset, limit);
     final params = _listParams(limit, offset)
       ..add(MapEntry('title', q))
       ..add(const MapEntry('order[relevance]', 'desc'))
+      ..add(const MapEntry('hasAvailableChapters', 'true'));
+    return _parseList(await _get(_buildUrl('/manga', params)));
+  }
+
+  static final RegExp _uuidRe = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  /// 标签名（或标签 UUID）→ MangaDex 标签 UUID；找不到返回空串。
+  Future<String> _tagIdOf(String tag) async {
+    final name = tag.trim();
+    if (name.isEmpty) return '';
+    if (_uuidRe.hasMatch(name)) return name;
+    final norm = normalizeTagName(name);
+    try {
+      final catalog = await filterCatalog();
+      for (final g in catalog.groups) {
+        if (g.key != 'theme') continue;
+        for (final o in g.options) {
+          if (o.label == name || normalizeTagName(o.label) == norm) return o.value;
+        }
+      }
+    } catch (_) {
+      // 标签表拿不到时只能靠 UUID 直传
+    }
+    return '';
+  }
+
+  /// 单标签查询：`includedTags[]` 由服务端过滤，按人气倒序。
+  @override
+  Future<List<Comic>> searchTag(String tag, int offset, int limit) async {
+    final id = await _tagIdOf(tag);
+    if (id.isEmpty) return const [];
+    final params = _listParams(limit, offset)
+      ..add(MapEntry('includedTags[]', id))
+      ..add(const MapEntry('order[followedCount]', 'desc'))
+      ..add(const MapEntry('hasAvailableChapters', 'true'));
+    return _parseList(await _get(_buildUrl('/manga', params)));
+  }
+
+  /// 组合搜索：MangaDex 原生支持多个 `includedTags[]`（服务端交集），
+  /// 只选标签时一次请求直接分页；带作者条件时回退到通用的客户端交集。
+  @override
+  Future<List<Comic>> searchByCriteria(
+    SearchCriteria criteria,
+    int offset,
+    int limit,
+  ) async {
+    if (criteria.isEmpty) return const [];
+    if (criteria.authors.isNotEmpty) {
+      return super.searchByCriteria(criteria, offset, limit);
+    }
+    final ids = <String>[];
+    for (final t in criteria.tags) {
+      final id = await _tagIdOf(t);
+      if (id.isEmpty) return const [];
+      if (!ids.contains(id)) ids.add(id);
+    }
+    if (ids.isEmpty) return const [];
+    final params = _listParams(limit, offset);
+    for (final id in ids) {
+      params.add(MapEntry('includedTags[]', id));
+    }
+    params
+      ..add(const MapEntry('order[followedCount]', 'desc'))
       ..add(const MapEntry('hasAvailableChapters', 'true'));
     return _parseList(await _get(_buildUrl('/manga', params)));
   }

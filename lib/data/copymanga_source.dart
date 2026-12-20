@@ -695,6 +695,7 @@ class CopymangaSource extends ComicSource {
   }) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
+    if (type == SearchType.tag) return searchTag(q, offset, limit);
     final params = [
       MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
       MapEntry('offset', (offset < 0 ? 0 : offset).toString()),
@@ -758,6 +759,49 @@ class CopymangaSource extends ComicSource {
     } catch (_) {
       return const [];
     }
+  }
+
+  /// 题材标签名（如「愛情」）→ path_word（如 `aiqing`）的映射，缓存 5 分钟。
+  Map<String, String>? _themeLookupMap;
+  int _themeLookupAt = 0;
+
+  Future<Map<String, String>> _themeLookup() async {
+    final cached = _themeLookupMap;
+    if (cached != null && _now - _themeLookupAt < _cacheTtlMs) return cached;
+    final themeRoot = await _get(
+      '/api/v3/theme/comic/count',
+      params: const [MapEntry('limit', '500'), MapEntry('offset', '0')],
+    );
+    final map = <String, String>{};
+    for (final o in parseThemeOptions(themeRoot)) {
+      map[o.value] = o.value;
+      map[o.label] = o.value;
+      map[normalizeTagName(o.label)] = o.value;
+    }
+    _themeLookupMap = map;
+    _themeLookupAt = _now;
+    return map;
+  }
+
+  static final RegExp _themePathRe = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+  /// 按单个题材标签浏览（标签名或 path_word 均可），按热度倒序。
+  @override
+  Future<List<Comic>> searchTag(String tag, int offset, int limit) async {
+    final name = tag.trim();
+    if (name.isEmpty) return const [];
+    var value = '';
+    try {
+      final map = await _themeLookup();
+      value = map[name] ?? map[normalizeTagName(name)] ?? '';
+    } catch (_) {
+      // 题材表不可用时，若本身就像 path_word 仍可尝试
+    }
+    if (value.isEmpty) {
+      if (!_themePathRe.hasMatch(name)) return const [];
+      value = name;
+    }
+    return browse({'theme': value, 'ordering': '-popular'}, offset, limit);
   }
 
   @override

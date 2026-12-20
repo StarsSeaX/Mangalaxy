@@ -23,6 +23,7 @@ class _UiFakeSource extends ComicSource {
   SearchType? lastSearchType;
   String? lastAuthorQuery;
   String? lastAuthorKey;
+  List<String>? lastTags;
   Map<String, String>? lastBrowse;
   RankBoard? lastRankBoard;
   int? lastRecommendOffset;
@@ -63,6 +64,12 @@ class _UiFakeSource extends ComicSource {
     lastAuthorQuery = author;
     lastAuthorKey = authorKey;
     return [Comic(pw: 'au1', name: '作者全部作品：$author', author: author)];
+  }
+
+  @override
+  Future<List<Comic>> searchTags(List<String> tags, int offset, int limit) async {
+    lastTags = List<String>.of(tags);
+    return [Comic(pw: 'tg1', name: '标签结果：${tags.join('+')}')];
   }
 
   @override
@@ -341,5 +348,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(fake.lastRankBoard, RankBoard.maleTotal);
     expect(find.text('总榜单作品一'), findsOneWidget);
+  });
+
+  testWidgets('发现页：标签搜索支持多选标签并提交组合搜索', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = LocalStore(MemoryKeyValueStore());
+    await tester.pumpWidget(MaterialApp(
+      theme: buildMangaKuTheme(dark: true),
+      home: Scaffold(body: DiscoverPage(store: store)),
+    ));
+    await tester.pumpAndSettle();
+
+    // 搜索方式新增「标签」
+    expect(find.byKey(const ValueKey('search-type-tag')), findsOneWidget);
+    expect(find.text('标签'), findsOneWidget);
+
+    // 切到标签搜索：隐藏文本输入框，显示可多选的标签面板
+    await tester.tap(find.byKey(const ValueKey('search-type-tag')));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('标签搜索（可多选，取交集）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tag-search-aiqing')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tag-search-qihuan')), findsOneWidget);
+    // 未选标签时搜索按钮禁用
+    expect(
+      tester.widget<FilledButton>(find.byKey(const ValueKey('tag-search-submit'))).onPressed,
+      isNull,
+    );
+
+    // 选两个标签 → 摘要显示已选，搜索按钮可用
+    await tester.tap(find.byKey(const ValueKey('tag-search-aiqing')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tag-search-qihuan')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 个标签：恋爱、奇幻'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('tag-search-submit')));
+    await tester.pumpAndSettle();
+    expect(fake.lastTags, ['恋爱', '奇幻']);
+    expect(find.text('标签搜索结果'), findsOneWidget);
+    expect(find.text('标签结果：恋爱+奇幻'), findsOneWidget);
+    // 搜索时隐藏推荐与筛选
+    expect(find.text('换一批'), findsNothing);
+    expect(find.text('筛选'), findsNothing);
+
+    // 清除搜索：回到发现页并清空已选标签
+    await tester.tap(find.text('清除搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('中文热门'), findsOneWidget);
+    expect(find.text('推荐'), findsOneWidget);
+    expect(find.text('选择 1 个或多个标签，点右侧按钮精准搜索'), findsOneWidget);
   });
 }

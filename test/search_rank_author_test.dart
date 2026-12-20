@@ -20,6 +20,7 @@ class _AuthorFakeSource extends ComicSource {
   );
 
   final List<String> authorQueries = [];
+  final List<String> tagQueries = [];
   SearchType? lastSearchType;
   String? lastSearch;
 
@@ -39,7 +40,21 @@ class _AuthorFakeSource extends ComicSource {
   @override
   Future<List<Comic>> searchAuthor(String author, int offset, int limit, {String authorKey = ''}) async {
     authorQueries.add('$author::$authorKey');
-    return [Comic(pw: 'au-$author', name: '作者全部作品：$author', author: author)];
+    if (offset > 0) return const [];
+    return [
+      Comic(pw: 'common', name: '共同作品', author: author),
+      Comic(pw: 'au-$author', name: '作者全部作品：$author', author: author),
+    ];
+  }
+
+  @override
+  Future<List<Comic>> searchTag(String tag, int offset, int limit) async {
+    tagQueries.add(tag);
+    if (offset > 0) return const [];
+    return [
+      const Comic(pw: 'common', name: '共同作品', tags: ['爱情', '校园']),
+      Comic(pw: 'only-$tag', name: '仅$tag'),
+    ];
   }
 
   @override
@@ -174,7 +189,7 @@ void main() {
     expect(RankAudience.female.title, '漫画排行榜(女频)');
   });
 
-  testWidgets('详情页点作者名自动搜索该作者全部作品（带作者标识）', (tester) async {
+  testWidgets('详情页选中作者后点搜索按钮，按作者搜索全部作品（带作者标识）', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -201,28 +216,39 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('author-link-作者甲')), findsOneWidget);
-    expect(find.byKey(const ValueKey('author-link-作者乙')), findsOneWidget);
+    expect(find.byKey(const ValueKey('author-select-作者甲')), findsOneWidget);
+    expect(find.byKey(const ValueKey('author-select-作者乙')), findsOneWidget);
+    // 未选择任何作者 / 标签时搜索按钮禁用
+    expect(
+      tester.widget<FilledButton>(find.byKey(const ValueKey('detail-search-selected'))).onPressed,
+      isNull,
+    );
 
-    // 点第一个作者：带对应 authorKey 调 searchAuthor，并进入作者结果页
-    await tester.tap(find.byKey(const ValueKey('author-link-作者甲')));
+    // 点第一个作者只是选中，不立刻跳转；点搜索按钮才按该作者搜索
+    await tester.tap(find.byKey(const ValueKey('author-select-作者甲')));
+    await tester.pumpAndSettle();
+    expect(fake.authorQueries, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('detail-search-selected')));
     await tester.pumpAndSettle();
     expect(fake.authorQueries, ['作者甲::k1']);
     expect(find.text('作者：作者甲'), findsOneWidget);
     expect(find.text('作者作品'), findsOneWidget);
     expect(find.text('作者全部作品：作者甲'), findsOneWidget);
 
-    // 返回后点第二个作者：用的是第二个作者标识
+    // 返回后选中第二个作者（先取消第一个）：用的是第二个作者标识
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('author-link-作者乙')));
+    await tester.tap(find.byKey(const ValueKey('author-select-作者甲')));
+    await tester.tap(find.byKey(const ValueKey('author-select-作者乙')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('detail-search-selected')));
     await tester.pumpAndSettle();
     expect(fake.authorQueries, ['作者甲::k1', '作者乙::k2']);
     expect(find.text('作者：作者乙'), findsOneWidget);
     expect(find.text('作者全部作品：作者乙'), findsOneWidget);
   });
 
-  testWidgets('没有作者标识的作者链接退化为按作者名搜索', (tester) async {
+  testWidgets('没有作者标识的作者退化为按作者名搜索', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -244,9 +270,105 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey('author-link-只有名字的作者')));
+    await tester.tap(find.byKey(const ValueKey('author-select-只有名字的作者')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('detail-search-selected')));
     await tester.pumpAndSettle();
     expect(fake.authorQueries, ['只有名字的作者::']);
     expect(find.text('作者全部作品：只有名字的作者'), findsOneWidget);
+  });
+
+  testWidgets('详情页标签可多选，点搜索按钮按多标签交集查找作品', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fake = _AuthorFakeSource();
+    SourceRegistry.instance.resetForTest();
+    SourceRegistry.instance.init(MemoryKeyValueStore());
+    SourceRegistry.instance.setTestSource(fake);
+    addTearDown(SourceRegistry.instance.resetForTest);
+
+    final store = LocalStore(MemoryKeyValueStore());
+    await tester.pumpWidget(MaterialApp(
+      theme: buildMangaKuTheme(dark: true),
+      home: DetailPage(
+        comic: const Comic(
+          pw: 'x3',
+          name: '标签作品',
+          author: '作者丙',
+          tags: ['爱情', '校园', '奇幻'],
+        ),
+        store: store,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('detail-tag-爱情')), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail-tag-校园')), findsOneWidget);
+
+    // 选两个标签：搜索时两个标签都参与（按交集匹配）
+    await tester.tap(find.byKey(const ValueKey('detail-tag-爱情')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('detail-tag-校园')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('已选：#爱情、#校园'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('detail-search-selected')));
+    await tester.pumpAndSettle();
+    expect(fake.tagQueries, ['爱情', '校园']);
+    expect(fake.authorQueries, isEmpty);
+    expect(find.text('标签：爱情、校园'), findsOneWidget);
+    expect(find.text('多标签为交集匹配：作品需同时包含所有已选标签'), findsOneWidget);
+    // 只有一个作品同时命中两个标签
+    expect(find.text('共同作品'), findsOneWidget);
+    expect(find.text('仅爱情'), findsNothing);
+    expect(find.text('仅校园'), findsNothing);
+  });
+
+  testWidgets('详情页同时选中作者和标签，点搜索按钮按组合条件查找', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fake = _AuthorFakeSource();
+    SourceRegistry.instance.resetForTest();
+    SourceRegistry.instance.init(MemoryKeyValueStore());
+    SourceRegistry.instance.setTestSource(fake);
+    addTearDown(SourceRegistry.instance.resetForTest);
+
+    final store = LocalStore(MemoryKeyValueStore());
+    await tester.pumpWidget(MaterialApp(
+      theme: buildMangaKuTheme(dark: true),
+      home: DetailPage(
+        comic: const Comic(
+          pw: 'x4',
+          name: '组合作品',
+          author: '作者丙',
+          authorKeys: ['k3'],
+          tags: ['奇幻'],
+        ),
+        store: store,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('author-select-作者丙')));
+    await tester.tap(find.byKey(const ValueKey('detail-tag-奇幻')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('detail-search-selected')));
+    await tester.pumpAndSettle();
+
+    expect(fake.authorQueries, ['作者丙::k3']);
+    expect(fake.tagQueries, ['奇幻']);
+    expect(find.text('组合搜索：作者丙、奇幻'), findsOneWidget);
+    expect(find.text('搜索结果'), findsOneWidget);
+    expect(find.text('共同作品'), findsOneWidget);
+    expect(find.text('仅奇幻'), findsNothing);
   });
 }

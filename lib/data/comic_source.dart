@@ -1,4 +1,5 @@
 import '../models.dart';
+import 'criteria_search.dart';
 import 'http.dart';
 import 'source_config.dart';
 
@@ -72,6 +73,56 @@ abstract class ComicSource {
     int limit, {
     String authorKey = '',
   }) => search(author, offset, limit, type: SearchType.author);
+
+  /// 单标签分页（标签按热度倒序）。默认返回空列表，表示当前源不支持标签搜索；
+  /// 支持标签的源（拷贝 v3 / 网页版 / MangaDex）各自覆盖。
+  Future<List<Comic>> searchTag(String tag, int offset, int limit) async =>
+      const [];
+
+  /// 按标签搜索：多个标签取交集（作品需同时包含所有已选标签），越选越精准。
+  Future<List<Comic>> searchTags(List<String> tags, int offset, int limit) =>
+      searchByCriteria(SearchCriteria(tags: tags), offset, limit);
+
+  static const int _criteriaTtlMs = 5 * 60 * 1000;
+  final Map<String, ({FeedIntersection pager, int at})> _criteriaCache = {};
+
+  /// 组合搜索：作者与标签同为「同时命中」条件。
+  ///
+  /// 默认实现把每个条件（每个作者 / 每个标签）各当成一条按热度排序的分页流，
+  /// 在客户端做交集；单标签或源站支持原生多条件查询时，子类可覆盖为原生查询。
+  Future<List<Comic>> searchByCriteria(
+    SearchCriteria criteria,
+    int offset,
+    int limit,
+  ) async {
+    if (criteria.isEmpty) return const [];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final key = criteria.cacheKey;
+    var hit = _criteriaCache[key];
+    if (hit == null || now - hit.at > _criteriaTtlMs) {
+      if (_criteriaCache.length >= 8) {
+        _criteriaCache.remove(_criteriaCache.keys.first);
+      }
+      hit = (pager: FeedIntersection(_feedsFor(criteria)), at: now);
+      _criteriaCache[key] = hit;
+    }
+    return hit.pager.slice(offset, limit);
+  }
+
+  List<FeedFetcher> _feedsFor(SearchCriteria criteria) {
+    final feeds = <FeedFetcher>[];
+    for (var i = 0; i < criteria.authors.length; i++) {
+      final name = criteria.authors[i];
+      final key = i < criteria.authorKeys.length ? criteria.authorKeys[i] : '';
+      feeds.add(
+        (off, lim) => searchAuthor(name, off, lim, authorKey: key),
+      );
+    }
+    for (final tag in criteria.tags) {
+      feeds.add((off, lim) => searchTag(tag, off, lim));
+    }
+    return feeds;
+  }
 
   /// 榜单（含名次、升降与热度）。各源通过 [rankBoards] 声明自己支持哪些榜单。
   Future<List<RankItem>> ranking(RankBoard board, int limit);

@@ -333,14 +333,82 @@ class ChapterCommentFeed {
   bool get isEmpty => comments.isEmpty;
 }
 
-/// 搜索类型：按作品名或按作者名搜索。
+/// 搜索类型：按作品名、按作者名或按标签搜索。
 enum SearchType {
   title('作品名'),
-  author('作者名');
+  author('作者名'),
+  tag('标签');
 
   final String label;
   const SearchType(this.label);
 }
+
+/// 组合搜索条件：作者与标签均为「同时命中」（多标签取交集，越选越精准）。
+class SearchCriteria {
+  /// 已选作者名（与 [authorKeys] 一一对应，缺省为空串）。
+  final List<String> authors;
+  final List<String> authorKeys;
+
+  /// 已选标签名。
+  final List<String> tags;
+
+  const SearchCriteria({
+    this.authors = const [],
+    this.authorKeys = const [],
+    this.tags = const [],
+  });
+
+  bool get isEmpty => authors.isEmpty && tags.isEmpty;
+  bool get hasAuthors => authors.isNotEmpty;
+  bool get hasTags => tags.isNotEmpty;
+
+  /// 只选了标签（没有作者条件）。
+  bool get tagsOnly => authors.isEmpty && tags.isNotEmpty;
+
+  /// 只选了作者（没有标签条件）。
+  bool get authorsOnly => authors.isNotEmpty && tags.isEmpty;
+
+  /// 缓存标识：不同条件的组合互不干扰。
+  String get cacheKey {
+    final keys = List<String>.generate(
+      authors.length,
+      (i) => i < authorKeys.length ? authorKeys[i] : '',
+    );
+    return 'a:${authors.join('\u0001')}|k:${keys.join('\u0001')}|t:${tags.join('\u0001')}';
+  }
+}
+
+/// 标签名归一化：去空白、转小写，并把常见繁体字折成简体。
+/// 用于跨接口匹配标签名称（如 v3 的「愛情」与网页版的「爱情」）。
+String normalizeTagName(String raw) {
+  final buf = StringBuffer();
+  for (final ch in raw.trim().toLowerCase().split('')) {
+    if (ch.trim().isEmpty) continue;
+    buf.write(_tagTradToSimp[ch] ?? ch);
+  }
+  return buf.toString();
+}
+
+const Map<String, String> _tagTradToSimp = {
+  '愛': '爱', '戀': '恋', '學': '学', '園': '园', '險': '险', '戰': '战',
+  '鬥': '斗', '機': '机', '體': '体', '藝': '艺', '術': '术', '歷': '历',
+  '醫': '医', '藥': '药', '靈': '灵', '異': '异', '時': '时', '間': '间',
+  '書': '书', '畫': '画', '電': '电', '視': '视', '遊': '游', '戲': '戏',
+  '運': '运', '動': '动', '軍': '军', '隊': '队', '偵': '侦', '殺': '杀',
+  '爭': '争', '俠': '侠', '轉': '转', '溫': '温', '歡': '欢', '樂': '乐',
+  '勵': '励', '親': '亲', '閒': '闲', '職': '职', '場': '场', '後': '后',
+  '宮': '宫', '驚': '惊', '懸': '悬', '幫': '帮', '會': '会', '寫': '写',
+  '實': '实', '災': '灾', '難': '难', '屍': '尸', '龍': '龙', '獸': '兽',
+  '禪': '禅', '傳': '传', '記': '记', '純': '纯', '癒': '愈', '熱': '热',
+  '劇': '剧', '編': '编', '輕': '轻', '說': '说', '連': '连', '載': '载',
+  '結': '结', '斷': '断', '終': '终', '權': '权', '義': '义', '氣': '气',
+  '風': '风', '雲': '云', '夢': '梦', '願': '愿', '憶': '忆', '歲': '岁',
+  '華': '华', '國': '国', '東': '东', '馬': '马', '鳥': '鸟', '魚': '鱼',
+  '貓': '猫', '個': '个', '們': '们', '這': '这', '邊': '边', '開': '开',
+  '關': '关', '門': '门', '問': '问', '聽': '听', '見': '见', '覺': '觉',
+  '認': '认', '識': '识', '讓': '让', '誰': '谁', '無': '无', '頭': '头',
+  '養': '养', '鄉': '乡',
+};
 
 /// 排行榜受众分栏（男频 / 女频）。
 enum RankAudience {
