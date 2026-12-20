@@ -56,6 +56,31 @@ void main() {
     expect(await disjoint.slice(0, 10), isEmpty);
   });
 
+  test('FeedIntersection：基准流很短时继续扩大其它流，命中靠后的候选', () async {
+    // 模拟「作者作品只有 2 部，但它们在庞大的标签列表里排在第 32 / 130 位」
+    final base = ['hit1', 'hit2'];
+    final other = List.generate(
+      200,
+      (i) => i == 31 ? 'hit1' : (i == 129 ? 'hit2' : 'o$i'),
+    );
+    var otherCalls = 0;
+    final inter = FeedIntersection([
+      (off, lim) => Future.value(_page(base, off, lim)),
+      (off, lim) {
+        otherCalls++;
+        return Future.value(_page(other, off, lim));
+      },
+    ]);
+
+    final first = await inter.slice(0, 24);
+    // 保持基准流顺序，并继续翻页扫描其它流直到找到这两部作品
+    expect(first.map((c) => c.pw), ['hit1', 'hit2']);
+    expect(otherCalls, 5);
+    // 已有结果缓存：再次翻页不会重拉
+    expect(await inter.slice(0, 24), hasLength(2));
+    expect(otherCalls, 5);
+  });
+
   test('SearchCriteria.cacheKey：条件不同则标识不同', () {
     const c1 = SearchCriteria(tags: ['爱情', '校园']);
     const c2 = SearchCriteria(tags: ['爱情']);

@@ -729,8 +729,14 @@ class CopymangaSource extends ComicSource {
     }
   }
 
-  /// 按作者精确搜索：有 path_word 时走 `/api/v3/comics?author=` 作者索引，
-  /// 否则（没有作者标识的旧数据）退化为 `q_type=author` 搜索。
+  /// 作者名 → 有效作者 path_word 缓存；以及已判定有效 / 无效的标识。
+  final Map<String, String> _authorKeyCache = {};
+  final Set<String> _validAuthorKeys = {};
+  final Set<String> _invalidAuthorKeys = {};
+
+  /// 按作者精确搜索：有有效 path_word 时走 `/api/v3/comics?author=` 作者索引；
+  /// 列表接口有时把 path_word 填成作者名本身（不能当索引），此时通过作者搜索
+  /// 反查真实标识；标识无效或查不到时退回 `q_type=author` 搜索。
   @override
   Future<List<Comic>> searchAuthor(
     String author,
@@ -738,10 +744,58 @@ class CopymangaSource extends ComicSource {
     int limit, {
     String authorKey = '',
   }) async {
-    final key = authorKey.trim();
+    final name = author.trim();
+    if (name.isEmpty) return const [];
+    final cacheKey = normalizeTagName(name);
+    var key = authorKey.trim();
+    // 列表接口返回的作者 path_word 若等于作者名，视为无效标识
+    if (key == name) key = '';
     if (key.isEmpty) {
-      return search(author, offset, limit, type: SearchType.author);
+      key = _authorKeyCache[cacheKey] ?? '';
+      if (key.isEmpty) {
+        key = await _resolveAuthorKey(name);
+        if (key.isNotEmpty) _authorKeyCache[cacheKey] = key;
+      }
     }
+    if (key.isNotEmpty && !_invalidAuthorKeys.contains(key)) {
+      final list = await _authorWorksByKey(key, offset, limit);
+      if (list.isNotEmpty) {
+        _validAuthorKeys.add(key);
+        _authorKeyCache[cacheKey] = key;
+        return list;
+      }
+      // 已确认有效的作者索引在后续页为空：确实没有更多作品
+      if (_validAuthorKeys.contains(key)) return const [];
+      _invalidAuthorKeys.add(key);
+      _authorKeyCache.remove(cacheKey);
+    }
+    return search(name, offset, limit, type: SearchType.author);
+  }
+
+  /// 通过作者搜索反查源内作者 path_word（如：樫風 → jf）。
+  Future<String> _resolveAuthorKey(String author) async {
+    try {
+      final list = await search(author, 0, 30, type: SearchType.author);
+      for (final c in list) {
+        final names = splitAuthors(c.author);
+        final keys = c.authorKeys;
+        for (var i = 0; i < names.length; i++) {
+          if (names[i] != author) continue;
+          final k = i < keys.length ? keys[i].trim() : '';
+          if (k.isNotEmpty && k != names[i]) return k;
+        }
+      }
+    } catch (_) {
+      // 反查失败时退回按作者名搜索
+    }
+    return '';
+  }
+
+  Future<List<Comic>> _authorWorksByKey(
+    String key,
+    int offset,
+    int limit,
+  ) async {
     final params = [
       MapEntry('limit', limit.clamp(1, _apiMaxLimit).toString()),
       MapEntry('offset', (offset < 0 ? 0 : offset).toString()),

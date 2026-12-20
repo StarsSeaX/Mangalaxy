@@ -27,8 +27,8 @@ class FeedIntersection {
   final List<Set<String>> _ids;
   final List<bool> _exhausted;
 
-  /// 第一条流里已经扫描过的条数。
-  int _scanned = 0;
+  /// 当前已经请求到的流深度（每条流最多 [maxItemsPerFeed] 条）。
+  int _depth = 0;
 
   /// 已确认命中全部条件的作品（保持第一条流的顺序）。
   final List<Comic> _matched = [];
@@ -57,37 +57,65 @@ class FeedIntersection {
     }
   }
 
-  Future<void> _ensureAll(int depth) => Future.wait([
-    for (var i = 0; i < feeds.length; i++) _ensure(i, depth),
-  ]);
+  Future<void> _ensureAll(int depth) async {
+    if (depth > _depth) _depth = depth;
+    await Future.wait([
+      for (var i = 0; i < feeds.length; i++) _ensure(i, _depth),
+    ]);
+  }
+
+  bool _hitsAll(Comic c) {
+    for (var j = 1; j < _prefixes.length; j++) {
+      if (!_ids[j].contains(c.pw)) return false;
+    }
+    return true;
+  }
+
+  /// 按第一条流的顺序重算命中：其它流的前缀扩大后，之前未命中的候选可以补回。
+  void _collect() {
+    _matched.clear();
+    for (final c in _prefixes.first) {
+      if (_hitsAll(c)) _matched.add(c);
+    }
+  }
 
   /// 取交集结果的 `[offset, offset+limit)` 片段。
+  ///
+  /// 第一条流（通常是最严格的条件，如作者作品）只有少量候选，而其它流（如
+  /// 题材标签）很庞大时，不能只看其它流的第一页：基准流到头后会继续扩大其它流
+  /// 的前缀并重查候选，直到命中、流到头或达到 [maxItemsPerFeed] 上限。
   Future<List<Comic>> slice(int offset, int limit) async {
     if (feeds.isEmpty) return const [];
     final start = offset < 0 ? 0 : offset;
     final want = limit <= 0 ? 24 : limit;
     final target = start + want;
+    _collect();
     while (_matched.length < target) {
       final base = _prefixes.first;
-      if (_scanned >= base.length) {
-        if (_exhausted.first || _scanned >= maxItemsPerFeed) break;
-        final nextDepth = math.min(maxItemsPerFeed, _scanned + pageSize);
+      // 1) 基准流还有可拉取的候选：扩基准流（其它流同步扩到同深度）
+      final baseCanGrow = !_exhausted.first && base.length < maxItemsPerFeed;
+      if (baseCanGrow) {
+        final nextDepth = math.min(maxItemsPerFeed, _depth + pageSize);
+        if (nextDepth <= _depth) break;
         await _ensureAll(nextDepth);
-        if (_scanned >= _prefixes.first.length) break;
+        _collect();
+        // 基准流已完整拿到且每个候选都命中：不会再有新结果
+        if (_exhausted.first && _matched.length == base.length) break;
+        continue;
       }
-      final baseItems = _prefixes.first;
-      final upper = math.min(baseItems.length, _scanned + pageSize);
-      while (_scanned < upper) {
-        final c = baseItems[_scanned++];
-        var hit = true;
-        for (var j = 1; j < feeds.length; j++) {
-          if (!_ids[j].contains(c.pw)) {
-            hit = false;
-            break;
-          }
+      // 2) 基准流已到头但结果还不够：继续扩大其它流的前缀再重查候选
+      var othersExhausted = true;
+      for (var i = 1; i < feeds.length; i++) {
+        if (!_exhausted[i]) {
+          othersExhausted = false;
+          break;
         }
-        if (hit) _matched.add(c);
       }
+      if (othersExhausted || _depth >= maxItemsPerFeed) break;
+      final nextDepth = math.min(maxItemsPerFeed, _depth + pageSize);
+      if (nextDepth <= _depth) break;
+      await _ensureAll(nextDepth);
+      _collect();
     }
     if (start >= _matched.length) return const [];
     return _matched.sublist(start, math.min(start + want, _matched.length));
