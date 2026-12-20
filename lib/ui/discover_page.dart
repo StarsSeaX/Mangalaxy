@@ -19,6 +19,7 @@ class DiscoverPage extends StatefulWidget {
 class _DiscoverPageState extends State<DiscoverPage> {
   final SourceRegistry _reg = SourceRegistry.instance;
   final TextEditingController _queryCtrl = TextEditingController();
+  final TextEditingController _tagInputCtrl = TextEditingController();
   final ScrollController _scroll = ScrollController();
 
   String _submitted = '';
@@ -61,9 +62,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _tagInputCtrl.addListener(_onTagInputChanged);
     _load(reset: true);
     _loadCatalog();
     _loadRecommend();
+  }
+
+  /// 手动输入框内容变化时刷新摘要与搜索按钮可用状态。
+  void _onTagInputChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -71,6 +78,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _queryCtrl.dispose();
+    _tagInputCtrl.removeListener(_onTagInputChanged);
+    _tagInputCtrl.dispose();
     super.dispose();
   }
 
@@ -214,9 +223,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _load(reset: true);
   }
 
-  /// 提交标签搜索：按已选的全部标签取交集查找作品。
+  /// 提交标签搜索：按已选的全部标签（含手动输入）取交集查找作品。
   void _submitTagSearch() {
-    if (_searchType != SearchType.tag || _selectedTags.isEmpty) return;
+    if (_searchType != SearchType.tag) return;
+    _addTagsFromInput();
+    if (_selectedTags.isEmpty) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _tagQuery = List<String>.of(_selectedTags);
@@ -226,10 +237,77 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _load(reset: true);
   }
 
+  bool get _isTagSelectedAny => _selectedTags.isNotEmpty;
+
+  /// 某个标签名（归一化后）是否已选中。
+  bool _isTagSelected(String name) {
+    final norm = normalizeTagName(name);
+    return _selectedTags.any((t) => normalizeTagName(t) == norm);
+  }
+
+  /// 把手动输入的标签名规整为已选标签；若命中已提供的题材标签，则用其标准名，
+  /// 便于对应标签 chip 同步高亮。返回空串表示无效输入。
+  String _canonicalTag(String raw) {
+    final name = raw.trim().replaceFirst(RegExp(r'^#+'), '').trim();
+    if (name.isEmpty) return '';
+    final norm = normalizeTagName(name);
+    for (final o in _themeTagGroup()?.options ?? const <FilterOption>[]) {
+      if (normalizeTagName(o.label) == norm || o.value.toLowerCase() == name.toLowerCase()) {
+        return o.label;
+      }
+    }
+    return name;
+  }
+
+  /// 将输入框里的文字解析为标签（支持空格 / 逗号 / 顿号 / 分号分隔）并加入已选。
+  /// 返回是否新增了标签。
+  bool _addTagsFromInput() {
+    final raw = _tagInputCtrl.text;
+    final existing = _selectedTags.map(normalizeTagName).toSet();
+    final added = <String>[];
+    for (final part in raw.split(RegExp(r'[,，、;；\s]+'))) {
+      final tag = _canonicalTag(part);
+      if (tag.isEmpty) continue;
+      if (!existing.add(normalizeTagName(tag))) continue;
+      added.add(tag);
+    }
+    if (raw.isNotEmpty) _tagInputCtrl.clear();
+    if (added.isEmpty) return false;
+    setState(() => _selectedTags.addAll(added));
+    return true;
+  }
+
   void _toggleTagSearch(String label) {
+    final norm = normalizeTagName(label);
     setState(() {
-      if (!_selectedTags.remove(label)) _selectedTags.add(label);
+      final idx = _selectedTags.indexWhere((t) => normalizeTagName(t) == norm);
+      if (idx >= 0) {
+        _selectedTags.removeAt(idx);
+      } else {
+        _selectedTags.add(label);
+      }
     });
+  }
+
+  /// 移除单个已选标签（含手动输入的标签）。
+  void _removeTag(String tag) {
+    final norm = normalizeTagName(tag);
+    setState(() {
+      _selectedTags.removeWhere((t) => normalizeTagName(t) == norm);
+    });
+  }
+
+  /// 手动添加、且不在当前源提供列表中的标签。
+  List<String> _manualOnlyTags() {
+    final options = _themeTagGroup()?.options ?? const <FilterOption>[];
+    final known = <String>{
+      for (final o in options) normalizeTagName(o.label),
+      for (final o in options) o.value.toLowerCase(),
+    };
+    return [
+      for (final t in _selectedTags)
+        if (!known.contains(normalizeTagName(t)) && !known.contains(t.toLowerCase())) t,
+    ];
   }
 
   void _applyHistory(String q) {
@@ -241,6 +319,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _clearSearch() {
     _queryCtrl.clear();
+    _tagInputCtrl.clear();
     setState(() {
       _submitted = '';
       _tagQuery = const [];
@@ -756,7 +835,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return const SizedBox(height: 8);
   }
 
-  /// 标签搜索模式：题材标签多选面板 + 搜索按钮。
+  /// 标签搜索模式：题材标签多选面板 + 手动输入标签 + 搜索按钮。
   Widget _tagSearchPanel(ColorScheme scheme) {
     final group = _themeTagGroup();
     final options = group?.options ?? const <FilterOption>[];
@@ -774,6 +853,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final visible = collapsible && !expanded
         ? options.take(_collapsedFilterCount).toList()
         : options;
+    final manualTags = _manualOnlyTags();
+    final hasInput = _tagInputCtrl.text.trim().isNotEmpty;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(
@@ -792,10 +873,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 ),
               ),
               const Spacer(),
-              if (_selectedTags.isNotEmpty)
+              if (_isTagSelectedAny || hasInput)
                 TextButton(
                   key: const ValueKey('tag-search-clear'),
-                  onPressed: () => setState(() => _selectedTags.clear()),
+                  onPressed: () {
+                    _tagInputCtrl.clear();
+                    setState(() => _selectedTags.clear());
+                  },
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     minimumSize: const Size(0, 28),
@@ -808,6 +892,41 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ],
           ),
           const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('tag-search-input'),
+                  controller: _tagInputCtrl,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addTagsFromInput(),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.tag, size: 17),
+                    prefixIconConstraints: const BoxConstraints(minWidth: 32),
+                    hintText: '手动输入标签名，多个用空格或逗号分隔',
+                    hintStyle: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              OutlinedButton(
+                key: const ValueKey('tag-search-add'),
+                onPressed: _addTagsFromInput,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('添加', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 6,
@@ -817,7 +936,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 FilterChip(
                   key: ValueKey('tag-search-${option.value}'),
                   label: Text(option.label, style: const TextStyle(fontSize: 12)),
-                  selected: _selectedTags.contains(option.label),
+                  selected: _isTagSelected(option.label),
                   onSelected: (_) => _toggleTagSearch(option.label),
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -839,13 +958,42 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 ),
             ],
           ),
+          if (manualTags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '手动输入：',
+                    style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                  ),
+                  for (final tag in manualTags)
+                    InputChip(
+                      key: ValueKey('tag-search-manual-$tag'),
+                      label: Text(tag, style: const TextStyle(fontSize: 12)),
+                      selected: true,
+                      showCheckmark: false,
+                      onSelected: (_) => _removeTag(tag),
+                      onDeleted: () => _removeTag(tag),
+                      deleteIcon: const Icon(Icons.close, size: 14),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 0),
+                    ),
+                ],
+              ),
+            ),
           const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: Text(
                   _selectedTags.isEmpty
-                      ? '选择 1 个或多个标签，点右侧按钮精准搜索'
+                      ? '选择 1 个或多个标签，也可手动输入标签，点右侧按钮精准搜索'
                       : '已选 ${_selectedTags.length} 个标签：${_selectedTags.join('、')}',
                   key: const ValueKey('tag-search-summary'),
                   maxLines: 2,
@@ -856,7 +1004,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               const SizedBox(width: 8),
               FilledButton.icon(
                 key: const ValueKey('tag-search-submit'),
-                onPressed: _selectedTags.isEmpty ? null : _submitTagSearch,
+                onPressed: (_selectedTags.isEmpty && !hasInput) ? null : _submitTagSearch,
                 icon: const Icon(Icons.search_rounded, size: 16),
                 label: Text(_tagQuery.isEmpty ? '搜索标签' : '重新搜索'),
                 style: FilledButton.styleFrom(

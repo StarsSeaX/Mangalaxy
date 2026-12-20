@@ -367,14 +367,15 @@ void main() {
     expect(find.byKey(const ValueKey('search-type-tag')), findsOneWidget);
     expect(find.text('标签'), findsOneWidget);
 
-    // 切到标签搜索：隐藏文本输入框，显示可多选的标签面板
+    // 切到标签搜索：主搜索框隐藏，显示可多选的标签面板与手动输入标签框
     await tester.tap(find.byKey(const ValueKey('search-type-tag')));
     await tester.pumpAndSettle();
-    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.byKey(const ValueKey('tag-search-input')), findsOneWidget);
     expect(find.text('标签搜索（可多选，取交集）'), findsOneWidget);
     expect(find.byKey(const ValueKey('tag-search-aiqing')), findsOneWidget);
     expect(find.byKey(const ValueKey('tag-search-qihuan')), findsOneWidget);
-    // 未选标签时搜索按钮禁用
+    // 未选标签且未输入时搜索按钮禁用
     expect(
       tester.widget<FilledButton>(find.byKey(const ValueKey('tag-search-submit'))).onPressed,
       isNull,
@@ -401,6 +402,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('中文热门'), findsOneWidget);
     expect(find.text('推荐'), findsOneWidget);
-    expect(find.text('选择 1 个或多个标签，点右侧按钮精准搜索'), findsOneWidget);
+    expect(find.text('选择 1 个或多个标签，也可手动输入标签，点右侧按钮精准搜索'), findsOneWidget);
+  });
+
+  testWidgets('发现页：标签搜索支持手动输入标签并与已选标签一起取交集', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = LocalStore(MemoryKeyValueStore());
+    await tester.pumpWidget(MaterialApp(
+      theme: buildMangaKuTheme(dark: true),
+      home: Scaffold(body: DiscoverPage(store: store)),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('search-type-tag')));
+    await tester.pumpAndSettle();
+
+    // 只输入文字、尚未添加标签时，搜索按钮已可用
+    await tester.enterText(find.byKey(const ValueKey('tag-search-input')), '冒险 校园');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<FilledButton>(find.byKey(const ValueKey('tag-search-submit'))).onPressed,
+      isNotNull,
+    );
+
+    // 点「添加」把输入按空格拆成两个标签，并显示为手动输入的标签
+    await tester.tap(find.byKey(const ValueKey('tag-search-add')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tag-search-manual-冒险')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tag-search-manual-校园')), findsOneWidget);
+    expect(find.text('已选 2 个标签：冒险、校园'), findsOneWidget);
+
+    // 点手动标签可单独移除
+    await tester.tap(find.byKey(const ValueKey('tag-search-manual-校园')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tag-search-manual-校园')), findsNothing);
+    expect(find.text('已选 1 个标签：冒险'), findsOneWidget);
+
+    // 选择已提供的标签「恋爱」，与手动输入的标签共存
+    await tester.tap(find.byKey(const ValueKey('tag-search-aiqing')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 个标签：冒险、恋爱'), findsOneWidget);
+
+    // 输入繁体 / 逗号分隔的标签并回车：命中已提供标签时按标准名合并去重，
+    // 新标签加入手动输入列表
+    await tester.enterText(
+      find.byKey(const ValueKey('tag-search-input')),
+      '戀愛，奇幻,aiqing 校园',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 4 个标签：冒险、恋爱、奇幻、校园'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tag-search-manual-恋爱')), findsNothing);
+    expect(find.byKey(const ValueKey('tag-search-manual-奇幻')), findsNothing);
+    expect(find.byKey(const ValueKey('tag-search-manual-校园')), findsOneWidget);
+
+    // 提交：选中的标签与手动输入的标签一起按交集搜索
+    await tester.tap(find.byKey(const ValueKey('tag-search-submit')));
+    await tester.pumpAndSettle();
+    expect(fake.lastTags, ['冒险', '恋爱', '奇幻', '校园']);
+    expect(find.text('标签结果：冒险+恋爱+奇幻+校园'), findsOneWidget);
+
+    // 「清空已选」同时清空选择与手动输入内容
+    await tester.enterText(find.byKey(const ValueKey('tag-search-input')), '热血');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tag-search-clear')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tag-search-clear')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tag-search-manual-冒险')), findsNothing);
+    expect(find.text('选择 1 个或多个标签，也可手动输入标签，点右侧按钮精准搜索'), findsOneWidget);
   });
 }
