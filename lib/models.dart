@@ -23,9 +23,13 @@ class Comic {
   final List<String> tags;
   final int year;
 
-  /// 最近一次刷新目录时看到的最新话 id / 名称（书架判断「有新章节」用）。
+  /// 最近一次刷新目录时看到的最新话 id / 名称。
   final String latestChapterCid;
   final String latestChapterName;
+
+  /// 加入书架时的最新话快照（基准）：之后出现更新的章节才算「有新章节」。
+  final String addedLatestCid;
+  final String addedLatestName;
 
   const Comic({
     required this.pw,
@@ -42,11 +46,27 @@ class Comic {
     this.year = 0,
     this.latestChapterCid = '',
     this.latestChapterName = '',
+    this.addedLatestCid = '',
+    this.addedLatestName = '',
   });
 
   /// 是否已知最新话（至少记录了章节 id 或名称）。
   bool get hasLatestChapter =>
       latestChapterCid.isNotEmpty || latestChapterName.isNotEmpty;
+
+  /// 是否已记录加入书架时的最新话基准。
+  bool get hasAddedLatest =>
+      addedLatestCid.isNotEmpty || addedLatestName.isNotEmpty;
+
+  /// 加入书架后是否出现比基准更新的章节（兼容章节 id 变化：id 或名称任一相同视为同一话）。
+  bool get hasNewChapterSinceAdded {
+    if (!hasLatestChapter || !hasAddedLatest) return false;
+    final sameCid =
+        addedLatestCid.isNotEmpty && addedLatestCid == latestChapterCid;
+    final sameName =
+        addedLatestName.isNotEmpty && addedLatestName == latestChapterName;
+    return !(sameCid || sameName);
+  }
 
   /// 阅读进度是否已经停在最新话（章节 id 一致；数据源迁移后按章节名兜底）。
   bool isLatestChapterRead(Progress? p) {
@@ -58,9 +78,10 @@ class Comic {
     return false;
   }
 
-  /// 是否有新章节：已知最新话且用户还没读到最新话；读过最新话后自动消失。
+  /// 是否有新章节：加入书架后出现更新的最新章节，且用户还没读到最新话；
+  /// 读过最新话后自动消失。
   bool hasNewChapters(Progress? p) =>
-      hasLatestChapter && !isLatestChapterRead(p);
+      hasNewChapterSinceAdded && !isLatestChapterRead(p);
 
   /// 记录最新话快照（内容不变时返回自身，避免无意义的书架写盘）。
   Comic withLatestChapter({required String cid, required String chapterName}) {
@@ -82,6 +103,31 @@ class Comic {
       year: year,
       latestChapterCid: cid,
       latestChapterName: chapterName,
+      addedLatestCid: addedLatestCid,
+      addedLatestName: addedLatestName,
+    );
+  }
+
+  /// 记录加入书架时（或首次同步时）的最新话基准。
+  Comic withAddedLatest({required String cid, required String chapterName}) {
+    if (addedLatestCid == cid && addedLatestName == chapterName) return this;
+    return Comic(
+      pw: pw,
+      name: name,
+      cover: cover,
+      author: author,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      authorKeys: authorKeys,
+      popular: popular,
+      brief: brief,
+      status: status,
+      tags: tags,
+      year: year,
+      latestChapterCid: latestChapterCid,
+      latestChapterName: latestChapterName,
+      addedLatestCid: cid,
+      addedLatestName: chapterName,
     );
   }
 
@@ -103,6 +149,8 @@ class Comic {
       year: year,
       latestChapterCid: latestChapterCid,
       latestChapterName: latestChapterName,
+      addedLatestCid: addedLatestCid,
+      addedLatestName: addedLatestName,
     );
   }
 
@@ -122,6 +170,8 @@ class Comic {
     year: year,
     latestChapterCid: latestChapterCid,
     latestChapterName: latestChapterName,
+    addedLatestCid: addedLatestCid,
+    addedLatestName: addedLatestName,
   );
 
   Map<String, dynamic> toJson() => {
@@ -139,6 +189,8 @@ class Comic {
     'year': year,
     'latestChapterCid': latestChapterCid,
     'latestChapterName': latestChapterName,
+    'addedLatestCid': addedLatestCid,
+    'addedLatestName': addedLatestName,
   };
 
   factory Comic.fromJson(Map<String, dynamic> o) => Comic(
@@ -163,6 +215,8 @@ class Comic {
     year: _asInt(o['year']),
     latestChapterCid: '${o['latestChapterCid'] ?? ''}',
     latestChapterName: '${o['latestChapterName'] ?? ''}',
+    addedLatestCid: '${o['addedLatestCid'] ?? ''}',
+    addedLatestName: '${o['addedLatestName'] ?? ''}',
   );
 
   @override

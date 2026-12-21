@@ -501,7 +501,14 @@ class LocalStore extends ChangeNotifier {
       _shelf.removeAt(i);
       added = false;
     } else {
-      _shelf.insert(0, c);
+      // 以加入书架这一刻的最新话为基准：之后出现更新的章节才会提示「有新章节」。
+      final entry = c.hasLatestChapter
+          ? c.withAddedLatest(
+              cid: c.latestChapterCid,
+              chapterName: c.latestChapterName,
+            )
+          : c;
+      _shelf.insert(0, entry);
       added = true;
     }
     _saveShelf();
@@ -561,6 +568,26 @@ class LocalStore extends ChangeNotifier {
       latestChapterName: updated.hasLatestChapter
           ? updated.latestChapterName
           : old.latestChapterName,
+      // 基准一经写入不再变化；旧数据没有基准时用此前记录过的最新话（或本次最新话）补上，
+      // 避免刚升级就把已有的「最新话」误报成新章节。
+      addedLatestCid: old.hasAddedLatest
+          ? old.addedLatestCid
+          : (updated.hasAddedLatest
+                ? updated.addedLatestCid
+                : (old.latestChapterCid.isNotEmpty
+                      ? old.latestChapterCid
+                      : (updated.hasLatestChapter
+                            ? updated.latestChapterCid
+                            : ''))),
+      addedLatestName: old.hasAddedLatest
+          ? old.addedLatestName
+          : (updated.hasAddedLatest
+                ? updated.addedLatestName
+                : (old.latestChapterName.isNotEmpty
+                      ? old.latestChapterName
+                      : (updated.hasLatestChapter
+                            ? updated.latestChapterName
+                            : ''))),
     );
     if (_sameComicSnapshot(old, merged)) return false;
     _shelf[i] = merged;
@@ -583,7 +610,9 @@ class LocalStore extends ChangeNotifier {
       a.authorKeys.join('\u0001') == b.authorKeys.join('\u0001') &&
       a.tags.join('\u0001') == b.tags.join('\u0001') &&
       a.latestChapterCid == b.latestChapterCid &&
-      a.latestChapterName == b.latestChapterName;
+      a.latestChapterName == b.latestChapterName &&
+      a.addedLatestCid == b.addedLatestCid &&
+      a.addedLatestName == b.addedLatestName;
 
   /// 把书架 / 历史 / 进度里属于 [from] 的记录迁移到 [to]（换源或重新关联数据源时用）。
   /// 返回是否真的改动了数据。
@@ -600,14 +629,21 @@ class LocalStore extends ChangeNotifier {
       );
     }
     if (i >= 0) {
-      final old = _shelf[i];
       // 换源后目录/最新话快照会随详情重新同步；这里先沿用旧快照避免闪一下丢失。
-      _shelf[i] = to.hasLatestChapter
+      final old = _shelf[i];
+      var migrated = to.hasLatestChapter
           ? to
           : to.withLatestChapter(
               cid: old.latestChapterCid,
               chapterName: old.latestChapterName,
             );
+      if (!migrated.hasAddedLatest && old.hasAddedLatest) {
+        migrated = migrated.withAddedLatest(
+          cid: old.addedLatestCid,
+          chapterName: old.addedLatestName,
+        );
+      }
+      _shelf[i] = migrated;
       changed = true;
     }
 
