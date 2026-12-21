@@ -90,6 +90,12 @@ void main() {
   });
 
   testWidgets('3D 书架：计数、最近阅读排序、上下本、筛选与三种视图切换', (tester) async {
+    // 搜索栏加入后整体内容变高，用更高的视口保证底部翻页按钮在屏幕内
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final store = LocalStore(MemoryKeyValueStore());
     store.toggleShelf(
       const Comic(pw: 'b', name: '甲漫画', author: '作者A', status: '连载中'),
@@ -228,5 +234,95 @@ void main() {
     expect(stage.items[3].orderNumber, 8);
     expect(stage.items.last.orderNumber, 3);
     expect(find.text('最近在读'), findsOneWidget);
+  });
+
+  testWidgets('书架搜索栏：只在书架内按名字 / 作者筛选，可清除', (tester) async {
+    final store = LocalStore(MemoryKeyValueStore());
+    store.toggleShelf(
+      const Comic(pw: 'a', name: '甲漫画', author: '作者A', status: '连载中'),
+    );
+    store.toggleShelf(
+      const Comic(pw: 'b', name: '乙漫画', author: '作者B', status: '已完结'),
+    );
+    store.toggleShelf(
+      const Comic(pw: 'c', name: '魔法少女', author: '作者C', status: '连载中'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 搜索栏位于视图切换 / 排序行下方、筛选胶囊上方
+    final field = find.byKey(const ValueKey('shelf-search-field'));
+    expect(field, findsOneWidget);
+    final toggleY = tester
+        .getTopLeft(find.byKey(const ValueKey('shelf-view-grid')))
+        .dy;
+    final fieldY = tester.getTopLeft(field).dy;
+    final filterY = tester
+        .getTopLeft(find.byKey(const ValueKey('shelf-filter-all')))
+        .dy;
+    expect(toggleY < fieldY && fieldY < filterY, isTrue);
+
+    // 列表视图方便核对结果
+    await tester.tap(find.byKey(const ValueKey('shelf-view-list')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+    expect(find.textContaining('乙漫画'), findsOneWidget);
+    expect(find.textContaining('魔法少女'), findsOneWidget);
+
+    // 按作品名搜索
+    await tester.enterText(field, '甲');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+    expect(find.textContaining('乙漫画'), findsNothing);
+    expect(find.textContaining('魔法少女'), findsNothing);
+    // 标题总数保持全书架数量，搜索不删除收藏
+    expect(find.text('我的书架 (3)'), findsOneWidget);
+    expect(store.shelf.length, 3);
+
+    // 按作者搜索
+    await tester.enterText(field, '作者b');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('乙漫画'), findsOneWidget);
+    expect(find.textContaining('甲漫画'), findsNothing);
+    expect(find.textContaining('魔法少女'), findsNothing);
+
+    // 多个关键词取交集，且可与筛选叠加
+    await tester.enterText(field, '漫画 作者A');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+    expect(find.textContaining('乙漫画'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-completed')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsNothing);
+    expect(find.textContaining('没有符合「已完结」条件与搜索「漫画 作者A」的作品'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('shelf-filter-all')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+
+    // 无匹配提示 + 清除搜索按钮
+    await tester.enterText(field, '不存在');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('书架里没有找到「不存在」'), findsOneWidget);
+    await tester.tap(find.text('清除搜索'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+    expect(find.textContaining('乙漫画'), findsOneWidget);
+    expect(find.textContaining('魔法少女'), findsOneWidget);
+
+    // 点右侧 × 清除搜索
+    await tester.enterText(field, '魔法');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('魔法少女'), findsOneWidget);
+    expect(find.textContaining('甲漫画'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('shelf-search-clear')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('甲漫画'), findsOneWidget);
+    expect(find.textContaining('魔法少女'), findsOneWidget);
   });
 }

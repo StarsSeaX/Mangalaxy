@@ -66,6 +66,10 @@ class _ShelfPageState extends State<ShelfPage>
   String _sort = 'recent';
   String? _continuingPw;
 
+  /// 书架内搜索：只在已收藏作品的名字 / 作者中查找（不访问网络）。
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
+
   /// 旧书架记录没有连载状态：进入书架时逐条补拉详情并回写，失败过一段时间再重试。
   static const int _statusSyncRetryMs = 10 * 60 * 1000;
   final Map<String, int> _statusSyncTriedAt = {};
@@ -100,6 +104,7 @@ class _ShelfPageState extends State<ShelfPage>
   void dispose() {
     SourceRegistry.instance.removeListener(_onRegistryChanged);
     _anim.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -320,6 +325,34 @@ class _ShelfPageState extends State<ShelfPage>
     unawaited(_syncLatestChapters(pending));
   }
 
+  /// 书架内搜索命中：空格分隔的多个关键词需全部出现在作品名或作者中
+  /// （忽略大小写与常见繁简差异）。
+  bool _matchesSearch(_ShelfEntry e) {
+    final q = _searchQuery.trim();
+    if (q.isEmpty) return true;
+    final haystack = normalizeTagName('${e.comic.name} ${e.comic.author}');
+    for (final raw in q.split(RegExp(r'\s+'))) {
+      final token = normalizeTagName(raw);
+      if (token.isNotEmpty && !haystack.contains(token)) return false;
+    }
+    return true;
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() {
+      _searchQuery = value;
+      _resetFocus();
+    });
+  }
+
+  void _clearSearch() {
+    _searchCtrl.clear();
+    setState(() {
+      _searchQuery = '';
+      _resetFocus();
+    });
+  }
+
   bool _matchesFilter(_ShelfEntry e) {
     final status = normalizeStatusText(e.comic.status);
     switch (_filter) {
@@ -337,7 +370,9 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   List<_ShelfEntry> _visibleEntries(List<_ShelfEntry> all) {
-    final filtered = all.where(_matchesFilter).toList();
+    final filtered = all
+        .where((e) => _matchesFilter(e) && _matchesSearch(e))
+        .toList();
     switch (_sort) {
       case 'added':
         return filtered;
@@ -695,6 +730,8 @@ class _ShelfPageState extends State<ShelfPage>
         final all = _allEntries(store);
         _scheduleStatusSync(all);
         _scheduleChapterSync(all);
+        // 搜索只作用于书架内：筛选计数与列表都基于搜索命中的条目。
+        final searched = all.where(_matchesSearch).toList();
         final entries = _visibleEntries(all);
         // 3D 书架按参考实现把「最近在读」的书提到最前并标绿（网格/列表仍用原排序）。
         final shelfSlots = buildShelf3dShelfEntries<_ShelfEntry>(
@@ -734,12 +771,14 @@ class _ShelfPageState extends State<ShelfPage>
                         _sortButton(palette),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    _searchField(palette, scheme),
                   ],
                 ),
               ),
             ),
             if (all.isNotEmpty)
-              SliverToBoxAdapter(child: _filterRail(all, palette, scheme)),
+              SliverToBoxAdapter(child: _filterRail(searched, palette, scheme)),
             if (_syncingStatus || _syncingChapters)
               const SliverToBoxAdapter(
                 child: Padding(
@@ -800,6 +839,16 @@ class _ShelfPageState extends State<ShelfPage>
 
   /// 筛选结果为空：正在补数据时显示加载；有作品信息未知时提供重试入口。
   Widget _filterEmpty(List<_ShelfEntry> all) {
+    final query = _searchQuery.trim();
+    if (query.isNotEmpty) {
+      return EmptyBox(
+        _filter == 'all'
+            ? '书架里没有找到「$query」'
+            : '没有符合「${_filterLabel(_filter)}」条件与搜索「$query」的作品',
+        actionLabel: '清除搜索',
+        onAction: _clearSearch,
+      );
+    }
     final statusFilter = _filter == 'ongoing' || _filter == 'completed';
     final chapterFilter = _filter == 'new';
     if ((statusFilter && _syncingStatus) ||
@@ -949,21 +998,91 @@ class _ShelfPageState extends State<ShelfPage>
     );
   }
 
+  Widget _searchField(ShelfPalette palette, ColorScheme scheme) {
+    final hasText = _searchQuery.isNotEmpty;
+    return Container(
+      height: 40,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
+      child: TextField(
+        key: const ValueKey('shelf-search-field'),
+        controller: _searchCtrl,
+        onChanged: _onSearchChanged,
+        textInputAction: TextInputAction.search,
+        textAlignVertical: TextAlignVertical.center,
+        style: TextStyle(fontSize: 13, color: scheme.onSurface),
+        cursorColor: palette.accent,
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          hintText: '搜索书架中的漫画 / 作者',
+          hintStyle: TextStyle(
+            fontSize: 12.5,
+            color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
+          ),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            size: 19,
+            color: scheme.onSurfaceVariant,
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 38,
+          ),
+          suffixIcon: hasText
+              ? IconButton(
+                  key: const ValueKey('shelf-search-clear'),
+                  tooltip: '清除搜索',
+                  onPressed: _clearSearch,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 34,
+                    height: 34,
+                  ),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(34, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                )
+              : null,
+          suffixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 38,
+          ),
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: hasText ? 0 : 4,
+            vertical: 11,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _filterRail(
-    List<_ShelfEntry> all,
+    List<_ShelfEntry> pool,
     ShelfPalette palette,
     ColorScheme scheme,
   ) {
     const filters = ['all', 'reading', 'new', 'ongoing', 'completed'];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
       child: Row(
         children: [
           for (final f in filters) ...[
             _FilterPill(
               key: ValueKey('shelf-filter-$f'),
-              label: _filterFilledLabel(all, f),
+              label: _filterFilledLabel(pool, f),
               selected: _filter == f,
               palette: palette,
               scheme: scheme,
