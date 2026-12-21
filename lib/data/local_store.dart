@@ -453,6 +453,12 @@ class LocalStore extends ChangeNotifier {
       ),
       tags: updated.tags.isNotEmpty ? updated.tags : old.tags,
       year: updated.year > 0 ? updated.year : old.year,
+      latestChapterCid: updated.hasLatestChapter
+          ? updated.latestChapterCid
+          : old.latestChapterCid,
+      latestChapterName: updated.hasLatestChapter
+          ? updated.latestChapterName
+          : old.latestChapterName,
     );
     if (_sameComicSnapshot(old, merged)) return false;
     _shelf[i] = merged;
@@ -473,7 +479,9 @@ class LocalStore extends ChangeNotifier {
       a.status == b.status &&
       a.year == b.year &&
       a.authorKeys.join('\u0001') == b.authorKeys.join('\u0001') &&
-      a.tags.join('\u0001') == b.tags.join('\u0001');
+      a.tags.join('\u0001') == b.tags.join('\u0001') &&
+      a.latestChapterCid == b.latestChapterCid &&
+      a.latestChapterName == b.latestChapterName;
 
   /// 把书架 / 历史 / 进度里属于 [from] 的记录迁移到 [to]（换源或重新关联数据源时用）。
   /// 返回是否真的改动了数据。
@@ -490,7 +498,14 @@ class LocalStore extends ChangeNotifier {
       );
     }
     if (i >= 0) {
-      _shelf[i] = to;
+      final old = _shelf[i];
+      // 换源后目录/最新话快照会随详情重新同步；这里先沿用旧快照避免闪一下丢失。
+      _shelf[i] = to.hasLatestChapter
+          ? to
+          : to.withLatestChapter(
+              cid: old.latestChapterCid,
+              chapterName: old.latestChapterName,
+            );
       changed = true;
     }
 
@@ -572,6 +587,9 @@ class LocalStore extends ChangeNotifier {
     _saveProgress();
     if (comic != null) {
       recordRecent(comic, Chapter(cid: cid, name: chapterName), page);
+    } else {
+      // 没有漫画快照时也要通知界面（书架进度 / 有新章节状态依赖它刷新）
+      notifyListeners();
     }
   }
 

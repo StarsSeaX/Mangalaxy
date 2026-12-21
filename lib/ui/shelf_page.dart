@@ -72,6 +72,13 @@ class _ShelfPageState extends State<ShelfPage>
   bool _syncingStatus = false;
   bool _statusSyncScheduled = false;
 
+  /// 最新话快照同步：进入书架时逐条刷新并写回书架，用于「有新章节」筛选。
+  /// 同一作品在 TTL 内不重复请求，失败也等 TTL 后再试，避免频繁打扰源站。
+  static const int _chapterSyncTtlMs = 10 * 60 * 1000;
+  final Map<String, int> _chapterSyncAt = {};
+  bool _syncingChapters = false;
+  bool _chapterSyncScheduled = false;
+
   /// 当前展示的条目（每次 build 计算，供手势回调使用）。
   List<_ShelfEntry> _entries = const [];
 
@@ -249,11 +256,73 @@ class _ShelfPageState extends State<ShelfPage>
     unawaited(_syncMissingStatuses(pending));
   }
 
+  bool _needsChapterSync(_ShelfEntry e, int now) =>
+      e.source != null &&
+      e.comic.pw.isNotEmpty &&
+      now - (_chapterSyncAt[_entryKey(e)] ?? 0) > _chapterSyncTtlMs;
+
+  /// 排一次后台最新章节刷新（不阻塞界面）。
+  void _scheduleChapterSync(List<_ShelfEntry> all) {
+    if (_syncingChapters || _chapterSyncScheduled) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final pending = all.where((e) => _needsChapterSync(e, now)).toList();
+    if (pending.isEmpty) return;
+    _chapterSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _chapterSyncScheduled = false;
+      if (!mounted || _syncingChapters) return;
+      unawaited(_syncLatestChapters(pending));
+    });
+  }
+
+  /// 逐条拉目录取最新话（按源内顺序取最后一话）并写回书架快照。
+  /// 最新话与阅读进度决定是否「有新章节」：读过最新话后自动消失。
+  Future<void> _syncLatestChapters(List<_ShelfEntry> pending) async {
+    if (_syncingChapters) return;
+    _syncingChapters = true;
+    if (mounted) setState(() {});
+    try {
+      for (final e in pending) {
+        if (!mounted) break;
+        final src = e.source;
+        if (src == null) continue;
+        _chapterSyncAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
+        if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) continue;
+        try {
+          final cl = await src.chapters(e.comic);
+          if (cl.items.isEmpty) continue;
+          final latest = cl.items.last;
+          widget.store.updateShelfComic(
+            e.comic.withLatestChapter(cid: latest.cid, chapterName: latest.name),
+          );
+        } catch (_) {
+          // 单条失败（限流 / 网络）不打断其它作品；TTL 后再次进入书架会重试
+        }
+      }
+    } finally {
+      _syncingChapters = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _retryChapterSync() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final all = _allEntries(widget.store);
+    for (final e in all) {
+      if (!e.comic.hasLatestChapter) _chapterSyncAt.remove(_entryKey(e));
+    }
+    final pending = all.where((e) => _needsChapterSync(e, now)).toList();
+    if (pending.isEmpty || _syncingChapters) return;
+    unawaited(_syncLatestChapters(pending));
+  }
+
   bool _matchesFilter(_ShelfEntry e) {
     final status = normalizeStatusText(e.comic.status);
     switch (_filter) {
       case 'reading':
         return e.progress != null;
+      case 'new':
+        return e.comic.hasNewChapters(e.progress);
       case 'ongoing':
         return status.contains('连载');
       case 'completed':
@@ -305,6 +374,7 @@ class _ShelfPageState extends State<ShelfPage>
   int _countFor(List<_ShelfEntry> all, String filter) {
     return switch (filter) {
       'reading' => all.where((e) => e.progress != null).length,
+      'new' => all.where((e) => e.comic.hasNewChapters(e.progress)).length,
       'ongoing' => all
           .where((e) => normalizeStatusText(e.comic.status).contains('连载'))
           .length,
@@ -318,6 +388,7 @@ class _ShelfPageState extends State<ShelfPage>
   String _filterLabel(String filter) {
     return switch (filter) {
       'reading' => '在读',
+      'new' => '有新章节',
       'ongoing' => '连载中',
       'completed' => '已完结',
       _ => '全部',
@@ -609,6 +680,7 @@ class _ShelfPageState extends State<ShelfPage>
         final store = widget.store;
         final all = _allEntries(store);
         _scheduleStatusSync(all);
+        _scheduleChapterSync(all);
         final entries = _visibleEntries(all);
         // 3D 书架按参考实现把「最近在读」的书提到最前并标绿（网格/列表仍用原排序）。
         final shelfSlots = buildShelf3dShelfEntries<_ShelfEntry>(
@@ -654,7 +726,7 @@ class _ShelfPageState extends State<ShelfPage>
             ),
             if (all.isNotEmpty)
               SliverToBoxAdapter(child: _filterRail(all, palette, scheme)),
-            if (_syncingStatus)
+            if (_syncingStatus || _syncingChapters)
               const SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(16, 4, 16, 0),
@@ -712,10 +784,12 @@ class _ShelfPageState extends State<ShelfPage>
     );
   }
 
-  /// 筛选结果为空：正在补连载状态时显示加载；有作品状态未知时提供重试入口。
+  /// 筛选结果为空：正在补数据时显示加载；有作品信息未知时提供重试入口。
   Widget _filterEmpty(List<_ShelfEntry> all) {
     final statusFilter = _filter == 'ongoing' || _filter == 'completed';
-    if (statusFilter && _syncingStatus) {
+    final chapterFilter = _filter == 'new';
+    if ((statusFilter && _syncingStatus) ||
+        (chapterFilter && _syncingChapters)) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 44),
         child: Center(
@@ -726,6 +800,23 @@ class _ShelfPageState extends State<ShelfPage>
           ),
         ),
       );
+    }
+    if (chapterFilter) {
+      final unknown = all
+          .where(
+            (e) =>
+                e.source != null &&
+                e.comic.pw.isNotEmpty &&
+                !e.comic.hasLatestChapter,
+          )
+          .length;
+      if (unknown > 0) {
+        return EmptyBox(
+          '有 $unknown 部作品还没获取到最新章节',
+          actionLabel: '重新获取',
+          onAction: _retryChapterSync,
+        );
+      }
     }
     final unknown = statusFilter
         ? all.where((e) => e.comic.status.isEmpty).length
@@ -849,7 +940,7 @@ class _ShelfPageState extends State<ShelfPage>
     ShelfPalette palette,
     ColorScheme scheme,
   ) {
-    const filters = ['all', 'reading', 'ongoing', 'completed'];
+    const filters = ['all', 'reading', 'new', 'ongoing', 'completed'];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -879,7 +970,10 @@ class _ShelfPageState extends State<ShelfPage>
 
   String _filterFilledLabel(List<_ShelfEntry> all, String filter) {
     final base = _filterLabel(filter);
-    if (filter == 'reading' || filter == 'ongoing' || filter == 'completed') {
+    if (filter == 'reading' ||
+        filter == 'new' ||
+        filter == 'ongoing' ||
+        filter == 'completed') {
       final n = _countFor(all, filter);
       if (n > 0) return '$base ($n)';
     }
@@ -954,8 +1048,10 @@ class _ShelfPageState extends State<ShelfPage>
     ShelfPalette palette,
     ColorScheme scheme, {
     bool accent = false,
+    Key? key,
   }) {
     return Container(
+      key: key,
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: accent ? palette.chipBg : scheme.surfaceContainerHighest,
@@ -1068,6 +1164,16 @@ class _ShelfPageState extends State<ShelfPage>
                       _badge('最近在读', palette, scheme, accent: true)
                     else if (p != null)
                       _badge('在读', palette, scheme),
+                    if (c.hasNewChapters(p)) ...[
+                      const SizedBox(width: 6),
+                      _badge(
+                        '有新章节',
+                        palette,
+                        scheme,
+                        accent: true,
+                        key: ValueKey('shelf-new-badge-${c.pw}'),
+                      ),
+                    ],
                     if (status.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       _badge(status, palette, scheme),
@@ -1268,6 +1374,18 @@ class _ShelfPageState extends State<ShelfPage>
                       top: 6,
                       child: _sourceChip(e, scheme, compact: true),
                     ),
+                  if (e.comic.hasNewChapters(p))
+                    Positioned(
+                      left: 6,
+                      bottom: 6,
+                      child: _badge(
+                        '有新章节',
+                        palette,
+                        scheme,
+                        accent: true,
+                        key: ValueKey('shelf-new-badge-${e.comic.pw}'),
+                      ),
+                    ),
                   if (p != null)
                     Positioned(
                       right: 6,
@@ -1389,6 +1507,20 @@ class _ShelfPageState extends State<ShelfPage>
                           : palette.accent,
                     ),
                   ),
+                  if (c.hasNewChapters(p))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _badge(
+                          '有新章节',
+                          palette,
+                          scheme,
+                          accent: true,
+                          key: ValueKey('shelf-new-badge-${c.pw}'),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

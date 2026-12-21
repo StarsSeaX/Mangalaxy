@@ -23,6 +23,10 @@ class Comic {
   final List<String> tags;
   final int year;
 
+  /// 最近一次刷新目录时看到的最新话 id / 名称（书架判断「有新章节」用）。
+  final String latestChapterCid;
+  final String latestChapterName;
+
   const Comic({
     required this.pw,
     required this.name,
@@ -36,7 +40,49 @@ class Comic {
     this.status = '',
     this.tags = const [],
     this.year = 0,
+    this.latestChapterCid = '',
+    this.latestChapterName = '',
   });
+
+  /// 是否已知最新话（至少记录了章节 id 或名称）。
+  bool get hasLatestChapter =>
+      latestChapterCid.isNotEmpty || latestChapterName.isNotEmpty;
+
+  /// 阅读进度是否已经停在最新话（章节 id 一致；数据源迁移后按章节名兜底）。
+  bool isLatestChapterRead(Progress? p) {
+    if (p == null) return false;
+    if (latestChapterCid.isNotEmpty && p.cid == latestChapterCid) return true;
+    if (latestChapterName.isNotEmpty && p.chapterName == latestChapterName) {
+      return true;
+    }
+    return false;
+  }
+
+  /// 是否有新章节：已知最新话且用户还没读到最新话；读过最新话后自动消失。
+  bool hasNewChapters(Progress? p) => hasLatestChapter && !isLatestChapterRead(p);
+
+  /// 记录最新话快照（内容不变时返回自身，避免无意义的书架写盘）。
+  Comic withLatestChapter({required String cid, required String chapterName}) {
+    if (latestChapterCid == cid && latestChapterName == chapterName) {
+      return this;
+    }
+    return Comic(
+      pw: pw,
+      name: name,
+      cover: cover,
+      author: author,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      authorKeys: authorKeys,
+      popular: popular,
+      brief: brief,
+      status: status,
+      tags: tags,
+      year: year,
+      latestChapterCid: cid,
+      latestChapterName: chapterName,
+    );
+  }
 
   /// 把详情补充信息（状态 / 简介 / 标签）合并进当前快照；详情缺的字段沿用已有值。
   Comic withDetail(ComicDetail d) {
@@ -54,6 +100,8 @@ class Comic {
       status: d.status.isNotEmpty ? normalizeStatusText(d.status) : status,
       tags: d.tags.isNotEmpty ? d.tags : tags,
       year: year,
+      latestChapterCid: latestChapterCid,
+      latestChapterName: latestChapterName,
     );
   }
 
@@ -71,6 +119,8 @@ class Comic {
     status: status,
     tags: tags,
     year: year,
+    latestChapterCid: latestChapterCid,
+    latestChapterName: latestChapterName,
   );
 
   Map<String, dynamic> toJson() => {
@@ -86,6 +136,8 @@ class Comic {
     'status': status,
     'tags': tags,
     'year': year,
+    'latestChapterCid': latestChapterCid,
+    'latestChapterName': latestChapterName,
   };
 
   factory Comic.fromJson(Map<String, dynamic> o) => Comic(
@@ -108,6 +160,8 @@ class Comic {
               .toList()
         : const [],
     year: _asInt(o['year']),
+    latestChapterCid: '${o['latestChapterCid'] ?? ''}',
+    latestChapterName: '${o['latestChapterName'] ?? ''}',
   );
 
   @override

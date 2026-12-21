@@ -773,12 +773,16 @@ class _TopCapPainter extends CustomPainter {
       canvas.drawLine(a, b, linePaint);
     }
 
+    // 顶盖是锐角平行四边形：默认的 miter 连接会在左右两个锐角处伸出
+    // 细长尖刺（书名上方的小角）；改成圆角连接把这两个尖角收掉。
     canvas.drawPath(
       path,
       Paint()
         ..color = style.capStroke
         ..style = PaintingStyle.stroke
-        ..strokeWidth = style.capStrokeWidth,
+        ..strokeWidth = style.capStrokeWidth
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round,
     );
   }
 

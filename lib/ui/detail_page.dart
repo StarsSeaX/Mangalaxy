@@ -108,6 +108,12 @@ class _DetailPageState extends State<DetailPage> {
         _loading = false;
         _switchingGroup = false;
       });
+      // 已在书架：把最新章节快照同步回书架记录，供「有新章节」判断。
+      if (!switching &&
+          _chapters.isNotEmpty &&
+          widget.store.inShelf(_comic.pw, sourceId: _sourceId)) {
+        widget.store.updateShelfComic(_enrichedComic);
+      }
     } catch (e) {
       if (!mounted || seq != _reload) return;
       setState(() {
@@ -118,12 +124,17 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  /// 已加载详情（状态 / 简介 / 标签）后的漫画快照：写书架 / 历史时一起存下，
-  /// 这样书架按连载中 / 已完结筛选不需要再回源。
+  /// 已加载详情（状态 / 简介 / 标签 / 最新章节）后的漫画快照：写书架 / 历史时
+  /// 一起存下，这样书架筛选与「有新章节」不需要再回源。
   Comic get _enrichedComic {
+    var c = _comic;
     final d = _detail;
-    if (d == null || d.isEmpty) return _comic;
-    return _comic.withDetail(d);
+    if (d != null && !d.isEmpty) c = c.withDetail(d);
+    if (_chapters.isNotEmpty) {
+      final latest = _chapters.last;
+      c = c.withLatestChapter(cid: latest.cid, chapterName: latest.name);
+    }
+    return c;
   }
 
   /// 详情补充信息与目录并行加载；失败只保留列表数据里的简介 / 标签，不打断目录。
@@ -751,6 +762,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 最新章节（目录按从早到晚排列，最后一话即最新话）。
+  Chapter? get _latestChapter => _chapters.isEmpty ? null : _chapters.last;
+
   /// 合并详情接口与列表数据的展示字段（详情加载失败时退化为列表里已有的简介 / 标签）。
   String get _statusText {
     final fromDetail = normalizeStatusText(_detail?.status);
@@ -869,6 +883,22 @@ class _DetailPageState extends State<DetailPage> {
                       padding: const EdgeInsets.only(top: 4),
                       child: _metaLine(scheme, c),
                     ),
+                    if (_latestChapter != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          '最新章节：${_latestChapter!.name}',
+                          key: const ValueKey('detail-latest-chapter'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.3,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
