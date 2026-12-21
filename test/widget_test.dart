@@ -285,22 +285,26 @@ void main() {
     expect(find.text('我的书架 (3)'), findsOneWidget);
     expect(store.shelf.length, 3);
 
-    // 按作者搜索
+    // 切换到作者名模式：只按作者搜索
+    await tester.tap(find.byKey(const ValueKey('shelf-search-type-author')));
+    await tester.pumpAndSettle();
     await tester.enterText(field, '作者b');
     await tester.pumpAndSettle();
     expect(find.textContaining('乙漫画'), findsOneWidget);
     expect(find.textContaining('甲漫画'), findsNothing);
     expect(find.textContaining('魔法少女'), findsNothing);
 
-    // 多个关键词取交集，且可与筛选叠加
-    await tester.enterText(field, '漫画 作者A');
+    // 作品名模式下多关键词取交集，且可与筛选叠加
+    await tester.tap(find.byKey(const ValueKey('shelf-search-type-title')));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '漫画 甲');
     await tester.pumpAndSettle();
     expect(find.textContaining('甲漫画'), findsOneWidget);
     expect(find.textContaining('乙漫画'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('shelf-filter-completed')));
     await tester.pumpAndSettle();
     expect(find.textContaining('甲漫画'), findsNothing);
-    expect(find.textContaining('没有符合「已完结」条件与搜索「漫画 作者A」的作品'), findsOneWidget);
+    expect(find.textContaining('没有符合「已完结」条件与搜索「漫画 甲」的作品'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('shelf-filter-all')));
     await tester.pumpAndSettle();
     expect(find.textContaining('甲漫画'), findsOneWidget);
@@ -359,10 +363,101 @@ void main() {
     expect(find.textContaining('校园故事'), findsOneWidget);
     expect(find.textContaining('總之就是非常可愛'), findsNothing);
 
-    // 繁体作者名也能被简体关键词命中
+    // 繁体作者名也能被简体关键词命中（切到作者名模式）
+    await tester.tap(find.byKey(const ValueKey('shelf-search-type-author')));
+    await tester.pumpAndSettle();
     await tester.enterText(field, '梦见');
     await tester.pumpAndSettle();
     expect(find.textContaining('總之就是非常可愛'), findsOneWidget);
+    expect(find.textContaining('校园故事'), findsNothing);
+  });
+
+  testWidgets('书架搜索分类：作者名与标签多词取交集，标签仅手动输入', (tester) async {
+    final store = LocalStore(MemoryKeyValueStore());
+    store.toggleShelf(
+      const Comic(
+        pw: 't1',
+        name: '總之就是非常可愛',
+        author: '夢見 / 春野',
+        tags: ['愛情', '校園', '喜劇'],
+        status: '連載中',
+      ),
+    );
+    store.toggleShelf(
+      const Comic(
+        pw: 't2',
+        name: '校园故事',
+        author: '作者二',
+        tags: ['校园', '日常'],
+        status: '已完结',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shelf-view-list')));
+    await tester.pumpAndSettle();
+
+    // 三个搜索类型选项齐全；标签模式不展示预设标签选项
+    final field = find.byKey(const ValueKey('shelf-search-field'));
+    expect(
+      find.byKey(const ValueKey('shelf-search-type-title')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('shelf-search-type-author')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('shelf-search-type-tag')), findsOneWidget);
+    final fieldY = tester.getTopLeft(field).dy;
+    final typeY = tester
+        .getTopLeft(find.byKey(const ValueKey('shelf-search-type-title')))
+        .dy;
+    final filterY = tester
+        .getTopLeft(find.byKey(const ValueKey('shelf-filter-all')))
+        .dy;
+    expect(fieldY < typeY && typeY < filterY, isTrue);
+
+    // 作品名模式不会命中作者名
+    await tester.enterText(field, '作者二');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('校园故事'), findsNothing);
+
+    // 作者名模式：多个作者名用空格或逗号分隔取交集（繁简自动归一）
+    await tester.tap(find.byKey(const ValueKey('shelf-search-type-author')));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '梦见，春野');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsOneWidget);
+    expect(find.textContaining('校园故事'), findsNothing);
+    await tester.enterText(field, '梦见 作者二');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsNothing);
+    expect(find.textContaining('校园故事'), findsNothing);
+    await tester.enterText(field, '作者二');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('校园故事'), findsOneWidget);
+
+    // 标签模式：只手动输入标签名（可多个，空格或逗号分隔取交集）
+    await tester.tap(find.byKey(const ValueKey('shelf-search-type-tag')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('愛情'), findsNothing);
+    await tester.enterText(field, '爱情 校园');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsOneWidget);
+    expect(find.textContaining('校园故事'), findsNothing);
+    await tester.enterText(field, '校園,日常');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsNothing);
+    expect(find.textContaining('校园故事'), findsOneWidget);
+    await tester.enterText(field, '愛情,日常');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsNothing);
     expect(find.textContaining('校园故事'), findsNothing);
   });
 }

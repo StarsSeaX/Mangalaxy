@@ -66,9 +66,12 @@ class _ShelfPageState extends State<ShelfPage>
   String _sort = 'recent';
   String? _continuingPw;
 
-  /// 书架内搜索：只在已收藏作品的名字 / 作者中查找（不访问网络）。
+  /// 书架内搜索：只在已收藏作品中查找（不访问网络）。
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+  SearchType _searchType = SearchType.title;
+
+  static final RegExp _searchSeparator = RegExp(r'[,，、;；\s]+');
 
   /// 旧书架记录没有连载状态：进入书架时逐条补拉详情并回写，失败过一段时间再重试。
   static const int _statusSyncRetryMs = 10 * 60 * 1000;
@@ -325,17 +328,49 @@ class _ShelfPageState extends State<ShelfPage>
     unawaited(_syncLatestChapters(pending));
   }
 
-  /// 书架内搜索命中：空格分隔的多个关键词需全部出现在作品名或作者中
-  /// （忽略大小写与常见繁简差异）。
-  bool _matchesSearch(_ShelfEntry e) {
-    final q = _searchQuery.trim();
-    if (q.isEmpty) return true;
-    final haystack = normalizeTagName('${e.comic.name} ${e.comic.author}');
-    for (final raw in q.split(RegExp(r'\s+'))) {
-      final token = normalizeTagName(raw);
-      if (token.isNotEmpty && !haystack.contains(token)) return false;
+  /// 搜索关键词：按空格 / 逗号 / 顿号 / 分号分隔，多个词取交集；
+  /// 统一去掉首尾空白并折叠繁简、大小写。
+  List<String> _searchTokens() {
+    final out = <String>[];
+    for (final raw in _searchQuery.split(_searchSeparator)) {
+      var part = raw.trim();
+      if (_searchType == SearchType.tag) {
+        part = part.replaceFirst(RegExp(r'^#+'), '').trim();
+      }
+      final token = normalizeTagName(part);
+      if (token.isNotEmpty) out.add(token);
     }
-    return true;
+    return out;
+  }
+
+  /// 书架内搜索命中：按当前搜索类型匹配，多个关键词全部命中才保留。
+  /// - 作品名：每个词都出现在作品名中（子串匹配）
+  /// - 作者名：每个词都与作品中某一位作者名一致（多作者取交集）
+  /// - 标签：每个词都与作品某个标签一致（多标签取交集）
+  bool _matchesSearch(_ShelfEntry e) {
+    final tokens = _searchTokens();
+    if (tokens.isEmpty) return true;
+    switch (_searchType) {
+      case SearchType.title:
+        final name = normalizeTagName(e.comic.name);
+        return tokens.every(name.contains);
+      case SearchType.author:
+        final authors = splitAuthors(e.comic.author)
+            .map(normalizeTagName)
+            .toSet();
+        return tokens.every(authors.contains);
+      case SearchType.tag:
+        final tags = e.comic.tags.map(normalizeTagName).toSet();
+        return tokens.every(tags.contains);
+    }
+  }
+
+  void _setSearchType(SearchType type) {
+    if (_searchType == type) return;
+    setState(() {
+      _searchType = type;
+      _resetFocus();
+    });
   }
 
   void _onSearchChanged(String value) {
@@ -773,6 +808,7 @@ class _ShelfPageState extends State<ShelfPage>
                     ),
                     const SizedBox(height: 10),
                     _searchField(palette, scheme),
+                    _searchTypeRow(scheme),
                   ],
                 ),
               ),
@@ -998,6 +1034,39 @@ class _ShelfPageState extends State<ShelfPage>
     );
   }
 
+  String get _searchHint => switch (_searchType) {
+    SearchType.title => '搜索书架中的作品名',
+    SearchType.author => '搜索书架中的作者名',
+    SearchType.tag => '手动输入标签名，多个用空格或逗号分隔',
+  };
+
+  Widget _searchTypeRow(ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '搜索',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          for (final t in SearchType.values)
+            ChoiceChip(
+              key: ValueKey('shelf-search-type-${t.name}'),
+              label: Text(t.label, style: const TextStyle(fontSize: 12)),
+              selected: _searchType == t,
+              onSelected: (_) => _setSearchType(t),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _searchField(ShelfPalette palette, ColorScheme scheme) {
     final hasText = _searchQuery.isNotEmpty;
     return Container(
@@ -1020,7 +1089,7 @@ class _ShelfPageState extends State<ShelfPage>
         decoration: InputDecoration(
           isDense: true,
           border: InputBorder.none,
-          hintText: '搜索书架中的漫画 / 作者',
+          hintText: _searchHint,
           hintStyle: TextStyle(
             fontSize: 12.5,
             color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
