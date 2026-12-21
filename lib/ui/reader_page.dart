@@ -75,6 +75,28 @@ class _ReaderPageState extends State<ReaderPage> {
   PageController? _pageController;
   final ScrollController _scrollController = ScrollController();
 
+  // ------------------------------------------------------------------ 双指缩放
+  // 最小为原始大小 1.0，最大 4.0 倍；围绕两指中点缩放（放大手指所在的地方）。
+  static const double _minZoom = 1.0;
+  static const double _maxZoom = 4.0;
+
+  double _zoomScale = _minZoom;
+  Offset _zoomOffset = Offset.zero;
+  Size _zoomViewport = Size.zero;
+
+  /// 当前按在阅读区域上的手指（阅读区域局部坐标），用于识别双指捏合。
+  final Map<int, Offset> _zoomPointers = <int, Offset>{};
+  bool _pinching = false;
+  double _pinchStartDistance = 1;
+  double _pinchStartScale = _minZoom;
+  Offset _pinchStartFocal = Offset.zero;
+  Offset _pinchStartOffset = Offset.zero;
+
+  bool get _isZoomed => _zoomScale > _minZoom + 0.001;
+
+  /// 缩放中或捏合中：锁定底层翻页 / 滚动，改由缩放层处理拖动。
+  bool get _zoomLocked => _isZoomed || _pinching;
+
   ReaderPrefs? _applied;
   Timer? _autoTimer;
   Timer? _tickTimer;
@@ -137,6 +159,7 @@ class _ReaderPageState extends State<ReaderPage> {
     final directionChanged = old.readingDirection != p.readingDirection;
     _applyPlatformPrefs(p);
     if (directionChanged) {
+      _resetZoom();
       setState(() {
         _resetPager();
         _current = _pages.isEmpty ? 0 : _current.clamp(0, _pages.length - 1);
@@ -245,6 +268,10 @@ class _ReaderPageState extends State<ReaderPage> {
       _error = '';
       _pages = [];
       _pageAspects.clear();
+      _zoomPointers.clear();
+      _pinching = false;
+      _zoomScale = _minZoom;
+      _zoomOffset = Offset.zero;
       _comments = const [];
       _commentsTotal = 0;
       _commentsOffset = 0;
@@ -448,6 +475,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _openChapter(int idx) {
     if (idx < 0 || idx >= _chapters.length) return;
+    _resetZoom();
     setState(() {
       _chapterIndex = idx;
       _chapter = _chapters[idx];
@@ -468,6 +496,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _turnPage(int delta) {
     if (_loading || _pages.isEmpty || !mounted) return;
+    _resetZoom();
     final prefs = widget.store.readerPrefs;
     if (prefs.readingDirection.isPaged) {
       final c = _pageController;
@@ -590,6 +619,7 @@ class _ReaderPageState extends State<ReaderPage> {
   /// 从上到下模式按每页实际高度累加的偏移跳转。三种阅读方向共用同一套逻辑。
   void _seekPage(int page) {
     if (_loading || _pages.isEmpty || !mounted) return;
+    _resetZoom();
     final target = page.clamp(0, _pages.length - 1);
     final prefs = widget.store.readerPrefs;
     if (prefs.readingDirection.isPaged) {
@@ -626,7 +656,7 @@ class _ReaderPageState extends State<ReaderPage> {
   }
 
   void _handleTap(TapUpDetails d, ReaderPrefs p) {
-    if (_loading || _error.isNotEmpty) return;
+    if (_loading || _error.isNotEmpty || _zoomLocked) return;
     final width = MediaQuery.sizeOf(context).width;
     final x = d.localPosition.dx;
     // 屏幕中心 40% 区域：打开阅读设置面板
@@ -695,6 +725,165 @@ class _ReaderPageState extends State<ReaderPage> {
       page: page,
     );
     _readerSnack('已添加书签「${saved.name}」');
+  }
+
+  // ------------------------------------------------------------------ 双指缩放实现
+
+  /// 把缩放后的画面平移限制在视口内，不露出空白边；原始大小时偏移归零。
+  Offset _clampZoomOffset(Offset offset, double scale) {
+    if (scale <= _minZoom + 0.001 || _zoomViewport.isEmpty) {
+      return Offset.zero;
+    }
+    final w = _zoomViewport.width;
+    final h = _zoomViewport.height;
+    final minX = -w * (scale - 1);
+    final minY = -h * (scale - 1);
+    return Offset(
+      offset.dx.clamp(minX, 0.0).toDouble(),
+      offset.dy.clamp(minY, 0.0).toDouble(),
+    );
+  }
+
+  void _beginPinchBaseline() {
+    if (_zoomPointers.length < 2) return;
+    final pts = _zoomPointers.values.take(2).toList(growable: false);
+    final d = (pts[0] - pts[1]).distance;
+    _pinchStartDistance = d < 1 ? 1 : d;
+    _pinchStartFocal = (pts[0] + pts[1]) / 2;
+    _pinchStartScale = _zoomScale;
+    _pinchStartOffset = _zoomOffset;
+  }
+
+  /// 双指落下时立刻停住底层翻页 / 长条滚动（含正在进行的单指拖动与惯性），
+  /// 避免第二指落下前已经带动列表、缩放锁定后停在两页之间。
+  void _stopReaderScrollForZoom() {
+    if (widget.store.readerPrefs.readingDirection.isPaged) {
+      final c = _pageController;
+      if (c == null || !c.hasClients) return;
+      final pos = c.position;
+      final target = (_current * pos.viewportDimension).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      if ((pos.pixels - target).abs() > 0.5) {
+        pos.jumpTo(target);
+      } else if (pos.isScrollingNotifier.value) {
+        pos.jumpTo(pos.pixels);
+      }
+    } else if (_scrollController.hasClients) {
+      final pos = _scrollController.position;
+      if (pos.isScrollingNotifier.value) pos.jumpTo(pos.pixels);
+    }
+  }
+
+  void _onZoomPointerDown(PointerDownEvent e) {
+    _zoomPointers[e.pointer] = e.localPosition;
+    if (_zoomPointers.length == 2) {
+      _stopReaderScrollForZoom();
+      _beginPinchBaseline();
+      if (!_pinching) setState(() => _pinching = true);
+    } else if (_zoomPointers.length > 2) {
+      _beginPinchBaseline();
+    }
+  }
+
+  void _onZoomPointerMove(PointerMoveEvent e) {
+    if (!_zoomPointers.containsKey(e.pointer)) return;
+    _zoomPointers[e.pointer] = e.localPosition;
+    if (_zoomPointers.length >= 2) {
+      final pts = _zoomPointers.values.take(2).toList(growable: false);
+      final dist = (pts[0] - pts[1]).distance;
+      final focal = (pts[0] + pts[1]) / 2;
+      final scale = (_pinchStartScale * (dist / _pinchStartDistance))
+          .clamp(_minZoom, _maxZoom)
+          .toDouble();
+      // 放大两指中点下的内容：起始焦点下的内容点始终跟着当前焦点走。
+      final ratio = scale / _pinchStartScale;
+      final offset = _clampZoomOffset(
+        focal -
+            (_pinchStartFocal - _pinchStartOffset) * ratio +
+            (focal - _pinchStartFocal),
+        scale,
+      );
+      if (scale != _zoomScale || offset != _zoomOffset) {
+        setState(() {
+          _zoomScale = scale;
+          _zoomOffset = offset;
+        });
+      }
+    } else if (_isZoomed) {
+      // 放大后单指拖动查看放大区域
+      final offset = _clampZoomOffset(_zoomOffset + e.localDelta, _zoomScale);
+      if (offset != _zoomOffset) setState(() => _zoomOffset = offset);
+    }
+  }
+
+  void _onZoomPointerEnd(PointerEvent e) {
+    if (!_zoomPointers.containsKey(e.pointer)) return;
+    _zoomPointers.remove(e.pointer);
+    if (_zoomPointers.length >= 2) {
+      _beginPinchBaseline();
+      return;
+    }
+    if (_pinching) {
+      setState(() {
+        _pinching = false;
+        // 缩回到原始大小时复位偏移，解除锁定。
+        if (_zoomScale <= _minZoom + 0.001) {
+          _zoomScale = _minZoom;
+          _zoomOffset = Offset.zero;
+        }
+      });
+    }
+  }
+
+  void _resetZoom() {
+    if (_zoomScale == _minZoom &&
+        _zoomOffset == Offset.zero &&
+        _zoomPointers.isEmpty &&
+        !_pinching) {
+      return;
+    }
+    _zoomPointers.clear();
+    _pinching = false;
+    _zoomScale = _minZoom;
+    _zoomOffset = Offset.zero;
+    if (mounted) setState(() {});
+  }
+
+  /// 给阅读内容套上双指缩放层。手指事件用原始指针监听（不参与手势竞技场），
+  /// 未缩放时不干扰翻页 / 长条滚动与点击；缩放中或捏合中吸收子组件事件并
+  /// 锁定滚动，改由单指拖动平移放大区域。
+  Widget _zoomable(Widget child) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _zoomViewport = constraints.biggest;
+        final matrix = Matrix4.identity()
+          ..setEntry(0, 0, _zoomScale)
+          ..setEntry(1, 1, _zoomScale)
+          ..setEntry(0, 3, _zoomOffset.dx)
+          ..setEntry(1, 3, _zoomOffset.dy);
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _onZoomPointerDown,
+          onPointerMove: _onZoomPointerMove,
+          onPointerUp: _onZoomPointerEnd,
+          onPointerCancel: _onZoomPointerEnd,
+          child: ClipRect(
+            child: Transform(
+              key: const ValueKey('reader-zoom-transform'),
+              transform: matrix,
+              alignment: Alignment.topLeft,
+              child: AbsorbPointer(
+                key: const ValueKey('reader-zoom-absorb'),
+                absorbing: _zoomLocked,
+                child: child,
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   // ------------------------------------------------------------------ 界面
@@ -875,73 +1064,80 @@ class _ReaderPageState extends State<ReaderPage> {
       );
     }
     if (!p.readingDirection.isPaged) {
-      return CustomScrollView(
-        controller: _scrollController,
-        physics: const _VerticalReaderScrollPhysics().applyTo(
-          ScrollConfiguration.of(context).getScrollPhysics(context),
-        ),
-        slivers: [
-          SliverVariedExtentList.builder(
-            itemCount: _pages.length,
-            // 每页高度取自已探测到的图片高宽比：条目高度确定后，长条列表在
-            // 大幅/快速滑动或进度条跳转时不会因懒加载高度估算失真而跳回顶部。
-            itemExtentBuilder: (index, dims) =>
-                dims.crossAxisExtent * _pageAspectOf(index) + _verticalGap(p),
-            itemBuilder: (ctx, i) => GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (d) => _handleTap(d, p),
-              child: _PageAspectProbe(
-                key: ValueKey('reader-page-$i'),
-                page: _pages[i],
-                onAspect: (a) => _onPageAspect(i, a),
-                child: _PageImage(page: _pages[i], prefs: p),
-              ),
-            ),
-          ),
-          if (_hasCommentTail)
-            SliverToBoxAdapter(
-              child: GestureDetector(
+      return _zoomable(
+        CustomScrollView(
+          controller: _scrollController,
+          physics: _zoomLocked
+              ? const NeverScrollableScrollPhysics()
+              : const _VerticalReaderScrollPhysics().applyTo(
+                  ScrollConfiguration.of(context).getScrollPhysics(context),
+                ),
+          slivers: [
+            SliverVariedExtentList.builder(
+              itemCount: _pages.length,
+              // 每页高度取自已探测到的图片高宽比：条目高度确定后，长条列表在
+              // 大幅/快速滑动或进度条跳转时不会因懒加载高度估算失真而跳回顶部。
+              itemExtentBuilder: (index, dims) =>
+                  dims.crossAxisExtent * _pageAspectOf(index) + _verticalGap(p),
+              itemBuilder: (ctx, i) => GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (d) => _handleTap(d, p),
-                child: _commentsTail(),
+                child: _PageAspectProbe(
+                  key: ValueKey('reader-page-$i'),
+                  page: _pages[i],
+                  onAspect: (a) => _onPageAspect(i, a),
+                  child: _PageImage(page: _pages[i], prefs: p),
+                ),
               ),
             ),
-        ],
+            if (_hasCommentTail)
+              SliverToBoxAdapter(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapUp: (d) => _handleTap(d, p),
+                  child: _commentsTail(),
+                ),
+              ),
+          ],
+        ),
       );
     }
 
     _pageController ??= PageController(initialPage: _current);
-    return PageView.builder(
-      controller: _pageController,
-      reverse: p.readingDirection == ReaderReadingDirection.rightToLeft,
-      itemCount: _itemCount,
-      onPageChanged: (i) {
-        setState(() => _current = i);
-        _saveProgress(i);
-        _precacheAround(i);
-      },
-      itemBuilder: (ctx, i) {
-        if (i >= _pages.length) {
+    return _zoomable(
+      PageView.builder(
+        controller: _pageController,
+        reverse: p.readingDirection == ReaderReadingDirection.rightToLeft,
+        physics: _zoomLocked ? const NeverScrollableScrollPhysics() : null,
+        itemCount: _itemCount,
+        onPageChanged: (i) {
+          setState(() => _current = i);
+          _saveProgress(i);
+          _precacheAround(i);
+        },
+        itemBuilder: (ctx, i) {
+          if (i >= _pages.length) {
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (d) => _handleTap(d, p),
+              child: SingleChildScrollView(
+                key: const ValueKey('reader-comments-scroll'),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: MediaQuery.sizeOf(context).height,
+                  ),
+                  child: _commentsTail(),
+                ),
+              ),
+            );
+          }
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: (d) => _handleTap(d, p),
-            child: SingleChildScrollView(
-              key: const ValueKey('reader-comments-scroll'),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: MediaQuery.sizeOf(context).height,
-                ),
-                child: _commentsTail(),
-              ),
-            ),
+            child: _PageImage(page: _pages[i], prefs: p),
           );
-        }
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _handleTap(d, p),
-          child: _PageImage(page: _pages[i], prefs: p),
-        );
-      },
+        },
+      ),
     );
   }
 
