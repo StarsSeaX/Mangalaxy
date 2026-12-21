@@ -229,7 +229,8 @@ class _ShelfPageState extends State<ShelfPage>
         if (!mounted) break;
         final src = e.source;
         if (src == null) continue;
-        _statusSyncTriedAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
+        _statusSyncTriedAt[_entryKey(e)] =
+            DateTime.now().millisecondsSinceEpoch;
         if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) continue;
         try {
           final d = await src.detail(e.comic);
@@ -293,7 +294,10 @@ class _ShelfPageState extends State<ShelfPage>
           if (cl.items.isEmpty) continue;
           final latest = cl.items.last;
           widget.store.updateShelfComic(
-            e.comic.withLatestChapter(cid: latest.cid, chapterName: latest.name),
+            e.comic.withLatestChapter(
+              cid: latest.cid,
+              chapterName: latest.name,
+            ),
           );
         } catch (_) {
           // 单条失败（限流 / 网络）不打断其它作品；TTL 后再次进入书架会重试
@@ -375,12 +379,14 @@ class _ShelfPageState extends State<ShelfPage>
     return switch (filter) {
       'reading' => all.where((e) => e.progress != null).length,
       'new' => all.where((e) => e.comic.hasNewChapters(e.progress)).length,
-      'ongoing' => all
-          .where((e) => normalizeStatusText(e.comic.status).contains('连载'))
-          .length,
-      'completed' => all
-          .where((e) => normalizeStatusText(e.comic.status).contains('完'))
-          .length,
+      'ongoing' =>
+        all
+            .where((e) => normalizeStatusText(e.comic.status).contains('连载'))
+            .length,
+      'completed' =>
+        all
+            .where((e) => normalizeStatusText(e.comic.status).contains('完'))
+            .length,
       _ => all.length,
     };
   }
@@ -531,6 +537,13 @@ class _ShelfPageState extends State<ShelfPage>
     );
   }
 
+  /// 移出书架前先在屏幕中心弹出确认小窗（封面 + 名字 + 作者 + 取消/确认）。
+  Future<void> _confirmRemoveEntry(_ShelfEntry entry) async {
+    final ok = await confirmRemoveFromShelf(context, entry.comic);
+    if (!ok || !mounted) return;
+    _removeEntry(entry);
+  }
+
   void _showItemActions(_ShelfEntry entry) {
     final scheme = Theme.of(context).colorScheme;
     final hasProgress = entry.progress != null;
@@ -600,11 +613,12 @@ class _ShelfPageState extends State<ShelfPage>
               },
             ),
             ListTile(
+              key: const ValueKey('shelf-item-remove'),
               leading: Icon(Icons.delete_outline_rounded, color: scheme.error),
               title: Text('移出书架', style: TextStyle(color: scheme.error)),
               onTap: () {
                 Navigator.pop(ctx);
-                _removeEntry(entry);
+                _confirmRemoveEntry(entry);
               },
             ),
             const SizedBox(height: 6),
@@ -1525,13 +1539,14 @@ class _ShelfPageState extends State<ShelfPage>
               ),
             ),
             IconButton(
+              key: ValueKey('shelf-list-remove-${c.pw}'),
               tooltip: '移出书架',
               icon: Icon(
                 Icons.close_rounded,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
-              onPressed: () => _removeEntry(e),
+              onPressed: () => _confirmRemoveEntry(e),
             ),
           ],
         ),

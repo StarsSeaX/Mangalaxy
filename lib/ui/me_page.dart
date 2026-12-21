@@ -8,6 +8,7 @@ import '../data/local_store.dart';
 import '../data/platform_bridge.dart';
 import '../data/source_registry.dart';
 import '../data/update_checker.dart';
+import 'bookmarks_page.dart';
 import 'downloads_page.dart';
 import 'history_page.dart';
 import 'sources_page.dart';
@@ -350,6 +351,25 @@ class _MePageState extends State<MePage> {
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => HistoryPage(store: store),
+                      ),
+                    ),
+                  ),
+                  ListTile(
+                    key: const ValueKey('me-bookmarks'),
+                    leading: Icon(
+                      Icons.bookmark_outline_rounded,
+                      color: scheme.primary,
+                    ),
+                    title: const Text('书签'),
+                    subtitle: Text(
+                      store.bookmarks.isEmpty
+                          ? '还没有书签'
+                          : '${store.bookmarks.length} 个书签',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => BookmarksPage(store: store),
                       ),
                     ),
                   ),

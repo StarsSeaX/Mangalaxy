@@ -142,34 +142,40 @@ class _CachedImageState extends State<_CachedImage> {
       _file = null;
       _loading = true;
     });
-    cache.fileFor(widget.url, headers: widget.headers).then((f) {
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _file = f;
-        _loading = false;
-      });
-    }).catchError((Object _) {
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _file = null;
-        _loading = false;
-      });
-    });
+    cache
+        .fileFor(widget.url, headers: widget.headers)
+        .then((f) {
+          if (!mounted || seq != _seq) return;
+          setState(() {
+            _file = f;
+            _loading = false;
+          });
+        })
+        .catchError((Object _) {
+          if (!mounted || seq != _seq) return;
+          setState(() {
+            _file = null;
+            _loading = false;
+          });
+        });
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     Widget defaultLoading() => Center(
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onSurfaceVariant),
-          ),
-        );
+      child: SizedBox(
+        width: 18,
+        height: 18,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+    );
     Widget defaultError() => Center(
-          child: Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
-        );
+      child: Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+    );
     if (_loading) return widget.loadingWidget ?? defaultLoading();
     final file = _file;
     if (file == null) return widget.errorWidget ?? defaultError();
@@ -179,7 +185,8 @@ class _CachedImageState extends State<_CachedImage> {
       width: widget.width,
       height: widget.height,
       gaplessPlayback: true,
-      errorBuilder: (context, error, stack) => widget.errorWidget ?? defaultError(),
+      errorBuilder: (context, error, stack) =>
+          widget.errorWidget ?? defaultError(),
     );
   }
 }
@@ -200,14 +207,22 @@ class Cover extends StatelessWidget {
       borderRadius: BorderRadius.circular(radius),
       child: ColoredBox(
         color: scheme.surfaceContainerHighest,
-        child: appImage(url, fit: BoxFit.cover, width: double.infinity, height: double.infinity),
+        child: appImage(
+          url,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+        ),
       ),
     );
     if (width != null && height != null) {
       return SizedBox(width: width, height: height, child: img);
     }
     if (width != null) {
-      return SizedBox(width: width, child: AspectRatio(aspectRatio: 0.72, child: img));
+      return SizedBox(
+        width: width,
+        child: AspectRatio(aspectRatio: 0.72, child: img),
+      );
     }
     return AspectRatio(aspectRatio: 0.72, child: img);
   }
@@ -234,7 +249,12 @@ class ComicCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
               child: ColoredBox(
                 color: scheme.surfaceContainerHighest,
-                child: appImage(comic.cover, fit: BoxFit.cover, width: double.infinity, height: double.infinity),
+                child: appImage(
+                  comic.cover,
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  height: double.infinity,
+                ),
               ),
             ),
           ),
@@ -280,10 +300,20 @@ class SectionHeader extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurface,
+              ),
+            ),
           ),
           if (trailing.isNotEmpty)
-            Text(trailing, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+            Text(
+              trailing,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
         ],
       ),
     );
@@ -294,7 +324,11 @@ class HintText extends StatelessWidget {
   final String text;
   final EdgeInsetsGeometry padding;
 
-  const HintText(this.text, {super.key, this.padding = const EdgeInsets.symmetric(horizontal: 4, vertical: 8)});
+  const HintText(
+    this.text, {
+    super.key,
+    this.padding = const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -303,7 +337,11 @@ class HintText extends StatelessWidget {
       padding: padding,
       child: Text(
         text,
-        style: TextStyle(fontSize: 11.5, height: 1.4, color: Theme.of(context).colorScheme.onSurfaceVariant),
+        style: TextStyle(
+          fontSize: 11.5,
+          height: 1.4,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
       ),
     );
   }
@@ -327,12 +365,19 @@ class EmptyBox extends StatelessWidget {
           Text(
             text,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurfaceVariant),
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.5,
+              color: scheme.onSurfaceVariant,
+            ),
           ),
           if (actionLabel != null && onAction != null)
             Padding(
               padding: const EdgeInsets.only(top: 16),
-              child: FilledButton.tonal(onPressed: onAction, child: Text(actionLabel!)),
+              child: FilledButton.tonal(
+                onPressed: onAction,
+                child: Text(actionLabel!),
+              ),
             ),
         ],
       ),
@@ -340,8 +385,82 @@ class EmptyBox extends StatelessWidget {
   }
 }
 
+/// 移出书架前的确认小窗：屏幕中心弹出，展示漫画封面、名字和作者名，取消 / 确认。
+Future<bool> confirmRemoveFromShelf(BuildContext context, Comic comic) async {
+  final scheme = Theme.of(context).colorScheme;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      key: const ValueKey('shelf-remove-dialog'),
+      title: const Text('移出书架'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('确定要把这本漫画移出书架吗？'),
+          const SizedBox(height: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Cover(comic.cover, width: 56, height: 76, radius: 8),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      comic.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      comic.author.isEmpty ? '未知作者' : comic.author,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('shelf-remove-cancel'),
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('shelf-remove-confirm'),
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.error,
+            foregroundColor: scheme.onError,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('确认'),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 /// 统一的三列漫画网格（发现 / 排行 / 搜索共用）。
-SliverGridDelegate get comicGridDelegate => const SliverGridDelegateWithFixedCrossAxisCount(
+SliverGridDelegate get comicGridDelegate =>
+    const SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: 3,
       mainAxisSpacing: 16,
       crossAxisSpacing: 12,

@@ -166,12 +166,28 @@ class _DetailPageState extends State<DetailPage> {
     _load(group: key);
   }
 
-  void _toggleShelf() {
-    final added = widget.store.toggleShelf(_enrichedComic);
+  Future<void> _toggleShelf() async {
+    final comic = _enrichedComic;
+    if (widget.store.inShelf(comic.pw, sourceId: comic.sourceId)) {
+      // 已在书架：移出前先弹出确认小窗（封面 + 名字 + 作者）
+      final ok = await confirmRemoveFromShelf(context, comic);
+      if (!ok || !mounted) return;
+      widget.store.removeFromShelf(comic.pw, sourceId: comic.sourceId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已移出书架'),
+          duration: Duration(milliseconds: 1500),
+        ),
+      );
+      return;
+    }
+    widget.store.toggleShelf(comic);
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(added ? '已加入书架' : '已移出书架'),
-        duration: const Duration(milliseconds: 1500),
+      const SnackBar(
+        content: Text('已加入书架'),
+        duration: Duration(milliseconds: 1500),
       ),
     );
   }
@@ -274,7 +290,9 @@ class _DetailPageState extends State<DetailPage> {
     final fg = selected ? scheme.onPrimaryContainer : scheme.primary;
     return Material(
       key: ValueKey('author-select-$name'),
-      color: selected ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+      color: selected
+          ? scheme.primaryContainer
+          : scheme.surfaceContainerHighest,
       shape: StadiumBorder(
         side: BorderSide(
           color: selected ? scheme.primary : scheme.outlineVariant,
@@ -364,17 +382,16 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// 已选标签（按展示顺序）。
-  List<String> _selectedTagList() =>
-      [for (final t in _displayTags) if (_selectedTags.contains(t)) t];
+  List<String> _selectedTagList() => [
+    for (final t in _displayTags)
+      if (_selectedTags.contains(t)) t,
+  ];
 
   String _selectionSummary() {
     final authors = _selectedAuthorPairs().map((e) => e.name).toList();
     final tags = _selectedTagList();
     if (authors.isEmpty && tags.isEmpty) return '点击作者或标签可多选，再点右侧搜索相关作品';
-    return '已选：${[
-      for (final a in authors) '作者 $a',
-      for (final t in tags) '#$t',
-    ].join('、')}';
+    return '已选：${[for (final a in authors) '作者 $a', for (final t in tags) '#$t'].join('、')}';
   }
 
   /// 按已选作者 / 标签组合搜索相关作品。
@@ -389,10 +406,8 @@ class _DetailPageState extends State<DetailPage> {
     );
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => SearchResultsPage(
-          store: widget.store,
-          criteria: criteria,
-        ),
+        builder: (_) =>
+            SearchResultsPage(store: widget.store, criteria: criteria),
       ),
     );
   }
@@ -436,7 +451,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  void _removeFromShelfAndBack() {
+  Future<void> _removeFromShelfAndBack() async {
+    final ok = await confirmRemoveFromShelf(context, widget.comic);
+    if (!ok || !mounted) return;
     widget.store.removeFromShelf(
       widget.comic.pw,
       sourceId: widget.comic.sourceId,
@@ -923,9 +940,7 @@ class _DetailPageState extends State<DetailPage> {
               child: Wrap(
                 spacing: 6,
                 runSpacing: 6,
-                children: [
-                  for (final tag in tags) _tagChip(scheme, tag),
-                ],
+                children: [for (final tag in tags) _tagChip(scheme, tag)],
               ),
             ),
           Padding(

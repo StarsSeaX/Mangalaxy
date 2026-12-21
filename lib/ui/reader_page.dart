@@ -538,6 +538,43 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
+  /// 书签默认名字：章节名 + 页码（用户可在弹窗里改成任意名字）。
+  String _bookmarkDefaultName(int page) => '${_chapter.name} · 第 ${page + 1} 页';
+
+  /// 在当前页添加书签：屏幕中心弹出小窗确认并输入书签名字。
+  /// 分页（左→右 / 右→左）与长条（上→下）模式共用 [_current]，因此各阅读方向都定位到当前页。
+  Future<void> _addBookmark() async {
+    if (_loading || _pages.isEmpty) {
+      _readerSnack('页面尚未加载完成');
+      return;
+    }
+    final page = _current.clamp(0, _pages.length - 1);
+    final defaultName = _bookmarkDefaultName(page);
+    final chapterName = _chapter.name;
+    final chapterCid = _chapter.cid;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _AddBookmarkDialog(
+        comicName: widget.comic.name,
+        chapterName: chapterName,
+        pageIndex: page,
+        defaultName: defaultName,
+      ),
+    );
+    if (!mounted || name == null) return;
+    final src = _src;
+    final comic = widget.comic.sourceId.isEmpty && src != null
+        ? widget.comic.withSource(src.id, sourceName: src.displayName)
+        : widget.comic;
+    final saved = widget.store.addBookmark(
+      name: name,
+      comic: comic,
+      chapter: Chapter(cid: chapterCid, name: chapterName),
+      page: page,
+    );
+    _readerSnack('已添加书签「${saved.name}」');
+  }
+
   // ------------------------------------------------------------------ 界面
 
   void _readerSnack(String msg) {
@@ -885,6 +922,12 @@ class _ReaderPageState extends State<ReaderPage> {
               ),
             ),
           IconButton(
+            key: const ValueKey('reader-add-bookmark'),
+            tooltip: '添加书签',
+            onPressed: _addBookmark,
+            icon: const Icon(Icons.bookmark_add_outlined, color: Colors.white),
+          ),
+          IconButton(
             key: const ValueKey('reader-open-settings'),
             tooltip: '阅读设置',
             onPressed: _openSettings,
@@ -1012,6 +1055,94 @@ class _PageImage extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 阅读页「添加书签」弹窗：朝屏幕中心弹出，询问是否在此处添加书签，可编辑书签名字。
+/// 使用 AlertDialog 居中显示，不依赖阅读方向，分页 / 长条 / 左→右 / 右→左都一致。
+class _AddBookmarkDialog extends StatefulWidget {
+  final String comicName;
+  final String chapterName;
+  final int pageIndex;
+  final String defaultName;
+
+  const _AddBookmarkDialog({
+    required this.comicName,
+    required this.chapterName,
+    required this.pageIndex,
+    required this.defaultName,
+  });
+
+  @override
+  State<_AddBookmarkDialog> createState() => _AddBookmarkDialogState();
+}
+
+class _AddBookmarkDialogState extends State<_AddBookmarkDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.defaultName,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _controller.text.trim();
+    Navigator.of(context).pop(text.isEmpty ? widget.defaultName : text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      key: const ValueKey('reader-bookmark-dialog'),
+      title: const Text('添加书签'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('是否在此处添加书签？'),
+            const SizedBox(height: 8),
+            Text(
+              '${widget.comicName} · ${widget.chapterName} · 第 ${widget.pageIndex + 1} 页',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const ValueKey('reader-bookmark-name'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 40,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              decoration: const InputDecoration(
+                labelText: '书签名字',
+                hintText: '输入书签名字',
+                border: OutlineInputBorder(),
+                counterText: '',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('reader-bookmark-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('reader-bookmark-confirm'),
+          onPressed: _submit,
+          child: const Text('确定'),
+        ),
+      ],
     );
   }
 }

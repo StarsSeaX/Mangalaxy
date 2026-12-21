@@ -59,7 +59,8 @@ class Comic {
   }
 
   /// 是否有新章节：已知最新话且用户还没读到最新话；读过最新话后自动消失。
-  bool hasNewChapters(Progress? p) => hasLatestChapter && !isLatestChapterRead(p);
+  bool hasNewChapters(Progress? p) =>
+      hasLatestChapter && !isLatestChapterRead(p);
 
   /// 记录最新话快照（内容不变时返回自身，避免无意义的书架写盘）。
   Comic withLatestChapter({required String cid, required String chapterName}) {
@@ -266,6 +267,67 @@ class RecentEntry {
   }
 }
 
+/// 阅读书签：记住某本漫画、某一话、某一页的位置，并带一个用户可编辑的名字。
+class Bookmark {
+  /// 唯一 id（本地生成，用于删除 / 列表 key）。
+  final String id;
+  final String name;
+  final Comic comic;
+  final Chapter chapter;
+
+  /// 书签所在页码（0 起）。
+  final int page;
+
+  /// 创建时间（毫秒时间戳）。
+  final int createdAt;
+
+  const Bookmark({
+    required this.id,
+    required this.name,
+    required this.comic,
+    required this.chapter,
+    this.page = 0,
+    this.createdAt = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'comic': comic.toJson(),
+    'chapter': chapter.toJson(),
+    'page': page,
+    'createdAt': createdAt,
+  };
+
+  static Bookmark? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final o = Map<String, dynamic>.from(raw);
+    final comicRaw = o['comic'];
+    if (comicRaw is! Map) return null;
+    final comic = Comic.fromJson(Map<String, dynamic>.from(comicRaw));
+    if (comic.pw.isEmpty) return null;
+    final chapterRaw = o['chapter'];
+    final chapter = chapterRaw is Map
+        ? Chapter.fromJson(Map<String, dynamic>.from(chapterRaw))
+        : const Chapter(cid: '', name: '');
+    final page = _asInt(o['page']);
+    final id = '${o['id'] ?? ''}'.trim();
+    final name = '${o['name'] ?? ''}'.trim();
+    return Bookmark(
+      id: id.isNotEmpty
+          ? id
+          : '${comic.sourceId}\u0001${comic.pw}\u0001${chapter.cid}\u0001${chapter.name}\u0001$page',
+      name: name.isNotEmpty
+          ? name
+          : (chapter.name.isEmpty ? '书签' : chapter.name),
+      comic: comic,
+      chapter: chapter,
+      page: page < 0 ? 0 : page,
+      createdAt: _asInt(o['createdAt']),
+    );
+  }
+}
+
 /// 阅读进度：章节 id + 页码 + 章节名（章节名冗余存一份，书架不用回源就能显示）。
 class Progress {
   final String cid;
@@ -444,24 +506,110 @@ String normalizeTagName(String raw) {
 }
 
 const Map<String, String> _tagTradToSimp = {
-  '愛': '爱', '戀': '恋', '學': '学', '園': '园', '險': '险', '戰': '战',
-  '鬥': '斗', '機': '机', '體': '体', '藝': '艺', '術': '术', '歷': '历',
-  '醫': '医', '藥': '药', '靈': '灵', '異': '异', '時': '时', '間': '间',
-  '書': '书', '畫': '画', '電': '电', '視': '视', '遊': '游', '戲': '戏',
-  '運': '运', '動': '动', '軍': '军', '隊': '队', '偵': '侦', '殺': '杀',
-  '爭': '争', '俠': '侠', '轉': '转', '溫': '温', '歡': '欢', '樂': '乐',
-  '勵': '励', '親': '亲', '閒': '闲', '職': '职', '場': '场', '後': '后',
-  '宮': '宫', '驚': '惊', '懸': '悬', '幫': '帮', '會': '会', '寫': '写',
-  '實': '实', '災': '灾', '難': '难', '屍': '尸', '龍': '龙', '獸': '兽',
-  '禪': '禅', '傳': '传', '記': '记', '純': '纯', '癒': '愈', '熱': '热',
-  '劇': '剧', '編': '编', '輕': '轻', '說': '说', '連': '连', '載': '载',
-  '結': '结', '斷': '断', '終': '终', '權': '权', '義': '义', '氣': '气',
-  '風': '风', '雲': '云', '夢': '梦', '願': '愿', '憶': '忆', '歲': '岁',
-  '華': '华', '國': '国', '東': '东', '馬': '马', '鳥': '鸟', '魚': '鱼',
-  '貓': '猫', '個': '个', '們': '们', '這': '这', '邊': '边', '開': '开',
-  '關': '关', '門': '门', '問': '问', '聽': '听', '見': '见', '覺': '觉',
-  '認': '认', '識': '识', '讓': '让', '誰': '谁', '無': '无', '頭': '头',
-  '養': '养', '鄉': '乡',
+  '愛': '爱',
+  '戀': '恋',
+  '學': '学',
+  '園': '园',
+  '險': '险',
+  '戰': '战',
+  '鬥': '斗',
+  '機': '机',
+  '體': '体',
+  '藝': '艺',
+  '術': '术',
+  '歷': '历',
+  '醫': '医',
+  '藥': '药',
+  '靈': '灵',
+  '異': '异',
+  '時': '时',
+  '間': '间',
+  '書': '书',
+  '畫': '画',
+  '電': '电',
+  '視': '视',
+  '遊': '游',
+  '戲': '戏',
+  '運': '运',
+  '動': '动',
+  '軍': '军',
+  '隊': '队',
+  '偵': '侦',
+  '殺': '杀',
+  '爭': '争',
+  '俠': '侠',
+  '轉': '转',
+  '溫': '温',
+  '歡': '欢',
+  '樂': '乐',
+  '勵': '励',
+  '親': '亲',
+  '閒': '闲',
+  '職': '职',
+  '場': '场',
+  '後': '后',
+  '宮': '宫',
+  '驚': '惊',
+  '懸': '悬',
+  '幫': '帮',
+  '會': '会',
+  '寫': '写',
+  '實': '实',
+  '災': '灾',
+  '難': '难',
+  '屍': '尸',
+  '龍': '龙',
+  '獸': '兽',
+  '禪': '禅',
+  '傳': '传',
+  '記': '记',
+  '純': '纯',
+  '癒': '愈',
+  '熱': '热',
+  '劇': '剧',
+  '編': '编',
+  '輕': '轻',
+  '說': '说',
+  '連': '连',
+  '載': '载',
+  '結': '结',
+  '斷': '断',
+  '終': '终',
+  '權': '权',
+  '義': '义',
+  '氣': '气',
+  '風': '风',
+  '雲': '云',
+  '夢': '梦',
+  '願': '愿',
+  '憶': '忆',
+  '歲': '岁',
+  '華': '华',
+  '國': '国',
+  '東': '东',
+  '馬': '马',
+  '鳥': '鸟',
+  '魚': '鱼',
+  '貓': '猫',
+  '個': '个',
+  '們': '们',
+  '這': '这',
+  '邊': '边',
+  '開': '开',
+  '關': '关',
+  '門': '门',
+  '問': '问',
+  '聽': '听',
+  '見': '见',
+  '覺': '觉',
+  '認': '认',
+  '識': '识',
+  '讓': '让',
+  '誰': '谁',
+  '無': '无',
+  '頭': '头',
+  '養': '养',
+  '鄉': '乡',
 };
 
 /// 排行榜受众分栏（男频 / 女频）。

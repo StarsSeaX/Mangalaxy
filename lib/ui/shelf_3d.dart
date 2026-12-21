@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -188,8 +189,14 @@ Shelf3dSpineStyle shelf3dSpineStyle({
   if (continueReading) {
     return Shelf3dSpineStyle(
       spineColors: [
-        if (focused) Color.lerp(_recentSpineTop, Colors.white, 0.08)! else _recentSpineTop,
-        if (focused) Color.lerp(_recentSpineBottom, _recentMint, 0.10)! else _recentSpineBottom,
+        if (focused)
+          Color.lerp(_recentSpineTop, Colors.white, 0.08)!
+        else
+          _recentSpineTop,
+        if (focused)
+          Color.lerp(_recentSpineBottom, _recentMint, 0.10)!
+        else
+          _recentSpineBottom,
       ],
       sleeveColor: const Color(0xFF1A5346),
       borderColor: focused ? _recentMint : _recentMint.withValues(alpha: 0.72),
@@ -209,8 +216,14 @@ Shelf3dSpineStyle shelf3dSpineStyle({
   }
   return Shelf3dSpineStyle(
     spineColors: [
-      if (focused) Color.lerp(_idleSpineTop, Colors.white, 0.09)! else _idleSpineTop,
-      if (focused) Color.lerp(_idleSpineBottom, Colors.white, 0.05)! else _idleSpineBottom,
+      if (focused)
+        Color.lerp(_idleSpineTop, Colors.white, 0.09)!
+      else
+        _idleSpineTop,
+      if (focused)
+        Color.lerp(_idleSpineBottom, Colors.white, 0.05)!
+      else
+        _idleSpineBottom,
     ],
     sleeveColor: focused ? const Color(0xFF262A30) : const Color(0xFF1D2025),
     borderColor: focused ? const Color(0xCCFFFFFF) : const Color(0x59FFFFFF),
@@ -307,12 +320,16 @@ class Shelf3dStage extends StatelessWidget {
             children: [
               Positioned.fill(
                 child: IgnorePointer(
-                  child: CustomPaint(painter: _ShelfShadowPainter(poses, palette)),
+                  child: CustomPaint(
+                    painter: _ShelfShadowPainter(poses, palette),
+                  ),
                 ),
               ),
               for (final pose in poses)
                 _BookVolume(
-                  key: ValueKey('book-${items[pose.index].comic.pw}-${pose.index}'),
+                  key: ValueKey(
+                    'book-${items[pose.index].comic.pw}-${pose.index}',
+                  ),
                   item: items[pose.index],
                   pose: pose,
                   focusedIndex: focusedIndex,
@@ -392,7 +409,11 @@ class _BookVolume extends StatelessWidget {
           Positioned.fill(
             child: IgnorePointer(
               child: CustomPaint(
-                painter: _TopCapPainter(pose.topCapQuad, style, focused: focused),
+                painter: _TopCapPainter(
+                  pose.topCapQuad,
+                  style,
+                  focused: focused,
+                ),
               ),
             ),
           ),
@@ -446,7 +467,13 @@ class _CoverFace extends StatelessWidget {
         Container(
           decoration: BoxDecoration(
             color: style.sleeveColor,
-            border: Border.all(color: style.borderColor, width: style.borderWidth),
+            border: Border.all(
+              color: style.borderColor,
+              width: style.borderWidth,
+            ),
+            // 封面右上角与书顶右端相接：书顶倒圆后若这里仍是直角，会留下一个
+            // 探出圆角之外的小尖角，所以右上角同步倒圆。
+            borderRadius: const BorderRadius.only(topRight: Radius.circular(5)),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
           child: Column(
@@ -467,7 +494,9 @@ class _CoverFace extends StatelessWidget {
                           fontSize: 7.5,
                           height: 1.1,
                           letterSpacing: 0.4,
-                          fontWeight: focused ? FontWeight.w700 : FontWeight.w400,
+                          fontWeight: focused
+                              ? FontWeight.w700
+                              : FontWeight.w400,
                           color: numberColor,
                         ),
                       ),
@@ -499,7 +528,9 @@ class _CoverFace extends StatelessWidget {
                               child: Icon(
                                 Icons.auto_stories_outlined,
                                 size: 20,
-                                color: palette.spineText.withValues(alpha: 0.38),
+                                color: palette.spineText.withValues(
+                                  alpha: 0.38,
+                                ),
                               ),
                             ),
                     ),
@@ -534,7 +565,9 @@ class _CoverFace extends StatelessWidget {
           Positioned.fill(
             child: IgnorePointer(
               child: ColoredBox(
-                color: Colors.black.withValues(alpha: ((1 - weight) * 0.14).clamp(0.0, 0.14)),
+                color: Colors.black.withValues(
+                  alpha: ((1 - weight) * 0.14).clamp(0.0, 0.14),
+                ),
               ),
             ),
           ),
@@ -585,102 +618,120 @@ class _SpineFace extends StatelessWidget {
   Widget build(BuildContext context) {
     final fraction = item.progressFraction.clamp(0.0, 1.0);
     final hasRibbon = style.ribbonColor != null;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: style.spineColors,
+    return ClipRRect(
+      // 书脊左上角与书顶左端相接：同步倒圆，避免留下小尖角。
+      borderRadius: const BorderRadius.only(topLeft: Radius.circular(4)),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: style.spineColors,
+              ),
+              border: Border.all(
+                color: style.borderColor,
+                width: style.borderWidth,
+              ),
             ),
-            border: Border.all(color: style.borderColor, width: style.borderWidth),
           ),
-        ),
-        // 左侧书脊圆弧高光（最近在读用薄荷绿微光，黑色书用极淡白线）
-        Positioned(
-          left: 1,
-          top: 0,
-          bottom: 0,
-          width: 1.5,
-          child: ColoredBox(
-            color: item.isContinueReading
-                ? Colors.white.withValues(alpha: 0.16)
-                : Colors.white.withValues(alpha: 0.07),
-          ),
-        ),
-        // 顶部书签条：仅「最近在读」的绿色书脊有（参考工程 3.5dp 的 tertiary 条）
-        if (hasRibbon)
+          // 左侧书脊圆弧高光（最近在读用薄荷绿微光，黑色书用极淡白线）
           Positioned(
-            left: 0,
-            right: 0,
+            left: 1,
             top: 0,
-            height: 3.5,
-            child: ColoredBox(color: style.ribbonColor!),
+            bottom: 0,
+            width: 1.5,
+            child: ColoredBox(
+              color: item.isContinueReading
+                  ? Colors.white.withValues(alpha: 0.16)
+                  : Colors.white.withValues(alpha: 0.07),
+            ),
           ),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 1, vertical: hasRibbon ? 8 : 6),
-          child: Column(
-            children: [
-              Text(
-                item.orderNumber.toString().padLeft(2, '0'),
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 7.5,
-                  height: 1.1,
-                  fontWeight: (focused || item.isContinueReading) ? FontWeight.w700 : FontWeight.w500,
-                  color: style.numberColor,
+          // 顶部书签条：仅「最近在读」的绿色书脊有（参考工程 3.5dp 的 tertiary 条）
+          if (hasRibbon)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 3.5,
+              child: ColoredBox(color: style.ribbonColor!),
+            ),
+          Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 1,
+              vertical: hasRibbon ? 8 : 6,
+            ),
+            child: Column(
+              children: [
+                Text(
+                  item.orderNumber.toString().padLeft(2, '0'),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 7.5,
+                    height: 1.1,
+                    fontWeight: (focused || item.isContinueReading)
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: style.numberColor,
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Center(
-                  child: ClipRect(
-                    child: _SpineTitle(
-                      title: item.comic.name,
-                      color: style.titleColor,
-                      maxRuns: maxRuns,
+                Expanded(
+                  child: Center(
+                    child: ClipRect(
+                      child: _SpineTitle(
+                        title: item.comic.name,
+                        color: style.titleColor,
+                        maxRuns: maxRuns,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (item.hasProgress)
-                SizedBox(
-                  width: 9,
-                  height: 3,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(2),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: ColoredBox(color: style.progressTrack),
-                        ),
-                        Positioned.fill(
-                          child: FractionallySizedBox(
-                            alignment: Alignment.centerLeft,
-                            widthFactor: fraction.clamp(item.isContinueReading ? 0.15 : 0.12, 1.0),
-                            child: ColoredBox(color: style.progressFill),
+                if (item.hasProgress)
+                  SizedBox(
+                    width: 9,
+                    height: 3,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: ColoredBox(color: style.progressTrack),
                           ),
-                        ),
-                      ],
+                          Positioned.fill(
+                            child: FractionallySizedBox(
+                              alignment: Alignment.centerLeft,
+                              widthFactor: fraction.clamp(
+                                item.isContinueReading ? 0.15 : 0.12,
+                                1.0,
+                              ),
+                              child: ColoredBox(color: style.progressFill),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    width: 4,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: style.idleDotBorder,
+                        width: 0.8,
+                      ),
                     ),
                   ),
-                )
-              else
-                Container(
-                  width: 4,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: style.idleDotBorder, width: 0.8),
-                  ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -691,7 +742,11 @@ class _SpineTitle extends StatelessWidget {
   final Color color;
   final int maxRuns;
 
-  const _SpineTitle({required this.title, required this.color, required this.maxRuns});
+  const _SpineTitle({
+    required this.title,
+    required this.color,
+    required this.maxRuns,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -729,7 +784,51 @@ class _SpineTitle extends StatelessWidget {
   }
 }
 
-/// 书顶页边（纸张边）平行四边形。
+/// 把凸四边形（按顺序给出四个顶点）的每个角倒成圆角，返回闭合路径。
+///
+/// 书顶盖是斜放的平行四边形，左右两个锐角（书脊左上角与封面右上角）即使描边改成
+/// 圆角连接，填充本身仍是尖的，看起来像从书角伸出的两个小尖角；把四个顶点用
+/// 二次贝塞尔倒圆后，这两个尖角才会真正消失。
+Path roundedQuadPath(List<Offset> quad, double radius) {
+  final path = Path();
+  if (quad.length != 4) return path;
+  const n = 4;
+  final ins = <Offset>[];
+  final outs = <Offset>[];
+  for (var i = 0; i < n; i++) {
+    final cur = quad[i];
+    final prev = quad[(i - 1 + n) % n];
+    final next = quad[(i + 1) % n];
+    final v1 = prev - cur;
+    final v2 = next - cur;
+    final l1 = v1.distance;
+    final l2 = v2.distance;
+    if (l1 < 1e-6 || l2 < 1e-6) {
+      ins.add(cur);
+      outs.add(cur);
+      continue;
+    }
+    // 倒角半径不超过相邻边长度的 42%，避免短边被完全吃掉
+    final r = math.min(radius, math.min(l1, l2) * 0.42);
+    ins.add(cur + v1 / l1 * r);
+    outs.add(cur + v2 / l2 * r);
+  }
+  path.moveTo(outs[0].dx, outs[0].dy);
+  for (var i = 1; i <= n; i++) {
+    final idx = i % n;
+    path.lineTo(ins[idx].dx, ins[idx].dy);
+    path.quadraticBezierTo(
+      quad[idx].dx,
+      quad[idx].dy,
+      outs[idx].dx,
+      outs[idx].dy,
+    );
+  }
+  path.close();
+  return path;
+}
+
+/// 书顶页边（纸张边）圆角平行四边形。
 class _TopCapPainter extends CustomPainter {
   final List<Offset> quad;
   final Shelf3dSpineStyle style;
@@ -737,20 +836,39 @@ class _TopCapPainter extends CustomPainter {
 
   const _TopCapPainter(this.quad, this.style, {required this.focused});
 
+  /// 书顶锐角倒圆半径（逻辑像素）：书顶左右两个锐角约 30°，半径足够大才能切掉
+  /// 尖角（只倒 3px 仍会留下一个尖点）；上限由短边长度自动收窄。
+  static const double cornerRadius = 8.0;
+
   @override
   void paint(Canvas canvas, Size size) {
     if (quad.length != 4) return;
-    final path = Path()
-      ..moveTo(quad[0].dx, quad[0].dy)
-      ..lineTo(quad[1].dx, quad[1].dy)
-      ..lineTo(quad[2].dx, quad[2].dy)
-      ..lineTo(quad[3].dx, quad[3].dy)
-      ..close();
+    final path = roundedQuadPath(quad, cornerRadius);
     final rect = Rect.fromLTRB(
-      [quad[0].dx, quad[1].dx, quad[2].dx, quad[3].dx].reduce((a, b) => a < b ? a : b),
-      [quad[0].dy, quad[1].dy, quad[2].dy, quad[3].dy].reduce((a, b) => a < b ? a : b),
-      [quad[0].dx, quad[1].dx, quad[2].dx, quad[3].dx].reduce((a, b) => a > b ? a : b),
-      [quad[0].dy, quad[1].dy, quad[2].dy, quad[3].dy].reduce((a, b) => a > b ? a : b),
+      [
+        quad[0].dx,
+        quad[1].dx,
+        quad[2].dx,
+        quad[3].dx,
+      ].reduce((a, b) => a < b ? a : b),
+      [
+        quad[0].dy,
+        quad[1].dy,
+        quad[2].dy,
+        quad[3].dy,
+      ].reduce((a, b) => a < b ? a : b),
+      [
+        quad[0].dx,
+        quad[1].dx,
+        quad[2].dx,
+        quad[3].dx,
+      ].reduce((a, b) => a > b ? a : b),
+      [
+        quad[0].dy,
+        quad[1].dy,
+        quad[2].dy,
+        quad[3].dy,
+      ].reduce((a, b) => a > b ? a : b),
     );
     canvas.drawPath(
       path,
@@ -762,19 +880,21 @@ class _TopCapPainter extends CustomPainter {
         ).createShader(rect),
     );
 
-    // 页边细线
+    // 页边细线（裁剪在圆角路径内，避免线头伸出被倒掉的书角）
     final linePaint = Paint()
       ..color = style.capLine
       ..strokeWidth = 0.7
       ..style = PaintingStyle.stroke;
+    canvas.save();
+    canvas.clipPath(path);
     for (final step in const [0.35, 0.68]) {
       final a = Offset.lerp(quad[0], quad[1], step)!;
       final b = Offset.lerp(quad[3], quad[2], step)!;
       canvas.drawLine(a, b, linePaint);
     }
+    canvas.restore();
 
-    // 顶盖是锐角平行四边形：默认的 miter 连接会在左右两个锐角处伸出
-    // 细长尖刺（书名上方的小角）；改成圆角连接把这两个尖角收掉。
+    // 顶盖描边：圆角路径 + 圆角连接，左右两个锐角不再伸出尖刺。
     canvas.drawPath(
       path,
       Paint()
@@ -787,7 +907,8 @@ class _TopCapPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TopCapPainter old) => old.quad != quad || old.style != style || old.focused != focused;
+  bool shouldRepaint(_TopCapPainter old) =>
+      old.quad != quad || old.style != style || old.focused != focused;
 }
 
 /// 书架地面斜投影阴影。
@@ -814,17 +935,17 @@ class _ShelfShadowPainter extends CustomPainter {
       }
       path.close();
       final paint = Paint()
-        ..shader = ui.Gradient.linear(
-          Offset(maxX, minY),
-          Offset(minX, maxY),
-          [palette.shadow, palette.shadow.withValues(alpha: 0)],
-        );
+        ..shader = ui.Gradient.linear(Offset(maxX, minY), Offset(minX, maxY), [
+          palette.shadow,
+          palette.shadow.withValues(alpha: 0),
+        ]);
       canvas.drawPath(path, paint);
     }
   }
 
   @override
-  bool shouldRepaint(_ShelfShadowPainter old) => old.poses != poses || old.palette != palette;
+  bool shouldRepaint(_ShelfShadowPainter old) =>
+      old.poses != poses || old.palette != palette;
 }
 
 /// 3D 书架下方的快速滚动条：‹ 轨道（可拖可点） › 以及「001 / 199」页码胶囊。
@@ -991,7 +1112,9 @@ class _ScrubPainter extends CustomPainter {
     const thumbHeight = 15.0;
     const trackHeight = 6.0;
     const halfThumb = thumbWidth / 2;
-    final usable = (size.width - thumbWidth).clamp(1.0, double.infinity).toDouble();
+    final usable = (size.width - thumbWidth)
+        .clamp(1.0, double.infinity)
+        .toDouble();
     final centerY = size.height / 2;
     final thumbCenterX = halfThumb + usable * fraction;
 
@@ -1003,11 +1126,18 @@ class _ScrubPainter extends CustomPainter {
     canvas.drawRRect(trackRect, Paint()..color = palette.track);
 
     // 已走过部分
-    final activeWidth = (thumbCenterX - halfThumb).clamp(0.0, double.infinity).toDouble();
+    final activeWidth = (thumbCenterX - halfThumb)
+        .clamp(0.0, double.infinity)
+        .toDouble();
     if (activeWidth > 0) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromLTWH(halfThumb, centerY - trackHeight / 2, activeWidth, trackHeight),
+          Rect.fromLTWH(
+            halfThumb,
+            centerY - trackHeight / 2,
+            activeWidth,
+            trackHeight,
+          ),
           const Radius.circular(trackHeight / 2),
         ),
         Paint()..color = palette.accentSoft.withValues(alpha: 0.75),
@@ -1028,7 +1158,11 @@ class _ScrubPainter extends CustomPainter {
     // 药丸滑块
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(thumbCenterX, centerY), width: thumbWidth, height: thumbHeight),
+        Rect.fromCenter(
+          center: Offset(thumbCenterX, centerY),
+          width: thumbWidth,
+          height: thumbHeight,
+        ),
         const Radius.circular(thumbHeight / 2),
       ),
       Paint()..color = palette.accent,

@@ -23,6 +23,7 @@ class LocalStore extends ChangeNotifier {
   static const _keyShelfView = 'shelfView';
   static const _keySearchHistory = 'search_history';
   static const _keyRecentHistory = 'recent_history';
+  static const _keyBookmarks = 'bookmarks';
   static const _keyUpdateSkip = 'update_skip_version';
 
   static const int searchHistoryLimit = 12;
@@ -51,6 +52,8 @@ class LocalStore extends ChangeNotifier {
   ReaderPrefs _readerPrefs = const ReaderPrefs();
   List<String> _searchHistory = [];
   List<RecentEntry> _recent = [];
+  List<Bookmark> _bookmarks = [];
+  int _bookmarkSeq = 0;
   String _updateSkipVersion = '';
 
   /// 书架视图：shelf（3D 书架）/ grid（网格）/ list（列表）。
@@ -164,6 +167,40 @@ class LocalStore extends ChangeNotifier {
       }
     } catch (_) {
       _recent = [];
+    }
+    try {
+      final raw = _kv.getString(_keyBookmarks);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          final out = <Bookmark>[];
+          final seen = <String>{};
+          for (final rawItem in decoded) {
+            final b = Bookmark.fromJson(rawItem);
+            if (b == null) continue;
+            var id = b.id;
+            if (!seen.add(id)) {
+              id = '$id-${out.length}';
+              seen.add(id);
+            }
+            out.add(
+              id == b.id
+                  ? b
+                  : Bookmark(
+                      id: id,
+                      name: b.name,
+                      comic: b.comic,
+                      chapter: b.chapter,
+                      page: b.page,
+                      createdAt: b.createdAt,
+                    ),
+            );
+          }
+          _bookmarks = out;
+        }
+      }
+    } catch (_) {
+      _bookmarks = [];
     }
   }
 
@@ -284,10 +321,30 @@ class LocalStore extends ChangeNotifier {
         changed = true;
       }
     }
+    for (var i = 0; i < _bookmarks.length; i++) {
+      final b = _bookmarks[i];
+      if (b.comic.sourceId.isNotEmpty) continue;
+      final nextComic = b.comic.withSource(
+        activeId,
+        sourceName: b.comic.sourceName.isEmpty
+            ? sourceName
+            : b.comic.sourceName,
+      );
+      _bookmarks[i] = Bookmark(
+        id: b.id,
+        name: b.name,
+        comic: nextComic,
+        chapter: b.chapter,
+        page: b.page,
+        createdAt: b.createdAt,
+      );
+      changed = true;
+    }
     if (changed) {
       _saveShelf();
       _saveProgress();
       _saveRecent();
+      _saveBookmarks();
       notifyListeners();
     }
   }
@@ -383,6 +440,51 @@ class LocalStore extends ChangeNotifier {
     _kv.setString(
       _keyRecentHistory,
       jsonEncode(_recent.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  // ---------------------------------------------------------------- 书签
+
+  /// 全部书签，最新的在最前。
+  List<Bookmark> get bookmarks => List.unmodifiable(_bookmarks);
+
+  /// 新增一条书签（新的排在最前），返回写入后的书签。
+  Bookmark addBookmark({
+    required String name,
+    required Comic comic,
+    required Chapter chapter,
+    required int page,
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final trimmed = name.trim();
+    final b = Bookmark(
+      id: '$now-${_bookmarkSeq++}',
+      name: trimmed.isEmpty
+          ? (chapter.name.isEmpty ? '书签' : chapter.name)
+          : trimmed,
+      comic: comic,
+      chapter: chapter,
+      page: page < 0 ? 0 : page,
+      createdAt: now,
+    );
+    _bookmarks.insert(0, b);
+    _saveBookmarks();
+    notifyListeners();
+    return b;
+  }
+
+  void removeBookmark(String id) {
+    final before = _bookmarks.length;
+    _bookmarks.removeWhere((b) => b.id == id);
+    if (_bookmarks.length == before) return;
+    _saveBookmarks();
+    notifyListeners();
+  }
+
+  void _saveBookmarks() {
+    _kv.setString(
+      _keyBookmarks,
+      jsonEncode(_bookmarks.map((b) => b.toJson()).toList()),
     );
   }
 
@@ -553,6 +655,25 @@ class LocalStore extends ChangeNotifier {
         dedup.add(e);
       }
       _recent = dedup;
+      changed = true;
+    }
+
+    var bookmarkChanged = false;
+    for (var j = 0; j < _bookmarks.length; j++) {
+      final b = _bookmarks[j];
+      if (!_sameComic(b.comic, from.pw, from.sourceId)) continue;
+      _bookmarks[j] = Bookmark(
+        id: b.id,
+        name: b.name,
+        comic: to,
+        chapter: b.chapter,
+        page: b.page,
+        createdAt: b.createdAt,
+      );
+      bookmarkChanged = true;
+    }
+    if (bookmarkChanged) {
+      _saveBookmarks();
       changed = true;
     }
 
