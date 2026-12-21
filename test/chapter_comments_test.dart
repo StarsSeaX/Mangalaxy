@@ -50,9 +50,10 @@ class _CommentsSource extends ComicSource {
   Future<List<RankItem>> ranking(RankBoard board, int limit) async => const [];
 
   @override
-  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList(
-    items: [Chapter(cid: 'ch1', name: '第1话')],
-  );
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async =>
+      const ChapterList(
+        items: [Chapter(cid: 'ch1', name: '第1话')],
+      );
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async => const [
@@ -173,6 +174,14 @@ void main() {
 
     await pumpReader(tester, store);
 
+    // 长条模式按页懒加载，先滚到章末评论尾页
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, -6000),
+      6000,
+    );
+    await tester.pumpAndSettle();
+
     expect(find.text('读者评论'), findsOneWidget);
     expect(find.text('共 3 条'), findsOneWidget);
     expect(find.text('太好看了'), findsOneWidget);
@@ -183,6 +192,10 @@ void main() {
     expect(find.text('发送'), findsNothing);
     expect(offsets, [0]);
 
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('reader-comments-more')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('reader-comments-more')));
     await tester.pumpAndSettle();
     expect(offsets, [0, 2]);

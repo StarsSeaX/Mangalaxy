@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/comic_source.dart';
 import '../data/download_manager.dart';
+import '../data/image_cache.dart';
 import '../data/local_store.dart';
 import '../data/reader_platform.dart';
 import '../data/reader_prefs.dart';
@@ -141,11 +143,15 @@ class _ReaderPageState extends State<ReaderPage> {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (widget.store.readerPrefs.readingDirection.isPaged) return;
+        final prefs = widget.store.readerPrefs;
+        if (prefs.readingDirection.isPaged) return;
         if (!_scrollController.hasClients || _pages.length < 2) return;
         final pos = _scrollController.position;
-        final target = (pos.maxScrollExtent * (_current / (_pages.length - 1)))
-            .clamp(0.0, pos.maxScrollExtent);
+        final target = _verticalOffsetForPage(
+          _current,
+          prefs,
+          MediaQuery.sizeOf(context).width,
+        ).clamp(0.0, pos.maxScrollExtent);
         if ((target - pos.pixels).abs() > 1) _scrollController.jumpTo(target);
       });
     }
@@ -238,6 +244,7 @@ class _ReaderPageState extends State<ReaderPage> {
       _loading = true;
       _error = '';
       _pages = [];
+      _pageAspects.clear();
       _comments = const [];
       _commentsTotal = 0;
       _commentsOffset = 0;
@@ -282,10 +289,23 @@ class _ReaderPageState extends State<ReaderPage> {
       final safe = pages.isEmpty ? 0 : _current.clamp(0, pages.length - 1);
       setState(() {
         _pages = pages;
+        _pageAspects.clear();
         _current = safe;
         _loading = false;
         _resetPager();
       });
+      if (!widget.store.readerPrefs.readingDirection.isPaged && safe > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollController.hasClients) return;
+          final pos = _scrollController.position;
+          final target = _verticalOffsetForPage(
+            safe,
+            widget.store.readerPrefs,
+            MediaQuery.sizeOf(context).width,
+          ).clamp(0.0, pos.maxScrollExtent);
+          if ((target - pos.pixels).abs() > 1) _scrollController.jumpTo(target);
+        });
+      }
       _saveProgress(safe);
       _precacheAround(safe);
       unawaited(_loadComments(seq));
@@ -432,6 +452,7 @@ class _ReaderPageState extends State<ReaderPage> {
       _chapterIndex = idx;
       _chapter = _chapters[idx];
       _current = 0;
+      _pageAspects.clear();
       _comments = const [];
       _commentsTotal = 0;
       _commentsOffset = 0;
@@ -482,20 +503,121 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
+  /// 长条模式下每页图片的高宽比（高 / 宽）。图片尺寸未探测出来前用占位比例
+  /// （与加载占位 AspectRatio(0.7) 一致），探测到真实尺寸后更新。
+  final Map<int, double> _pageAspects = {};
+
+  static const double _fallbackPageAspect = 1 / 0.7;
+
+  double _pageAspectOf(int index) => _pageAspects[index] ?? _fallbackPageAspect;
+
+  double _verticalGap(ReaderPrefs p) => p.showPageGap ? 8.0 : 0.0;
+
+  /// 长条模式下第 [target] 页顶部对应的滚动偏移（按每页真实高度累加）。
+  double _verticalOffsetForPage(int target, ReaderPrefs p, double width) {
+    final gap = _verticalGap(p);
+    var acc = 0.0;
+    for (var i = 0; i < target && i < _pages.length; i++) {
+      acc += width * _pageAspectOf(i) + gap;
+    }
+    return acc;
+  }
+
+  /// 长条模式下当前滚动位置最接近的页码（按每页真实高度计算）。
+  int _verticalPageForOffset(double offset, ReaderPrefs p, double width) {
+    final gap = _verticalGap(p);
+    var acc = 0.0;
+    for (var i = 0; i < _pages.length; i++) {
+      final h = width * _pageAspectOf(i) + gap;
+      if (offset < acc + h * 0.5) return i;
+      acc += h;
+    }
+    return _pages.length - 1;
+  }
+
   void _onVerticalScroll() {
     if (!mounted || _pages.isEmpty || _loading) return;
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
     if (pos.maxScrollExtent <= 0) return;
-    final ratio = (pos.pixels / pos.maxScrollExtent).clamp(0.0, 1.0);
-    final idx = (ratio * (_pages.length - 1)).round().clamp(
-      0,
-      _pages.length - 1,
-    );
+    final width = MediaQuery.sizeOf(context).width;
+    final idx = _verticalPageForOffset(
+      pos.pixels,
+      widget.store.readerPrefs,
+      width,
+    ).clamp(0, _pages.length - 1);
     if (idx == _current) return;
     setState(() => _current = idx);
     _saveProgress(idx);
     _precacheAround(idx);
+  }
+
+  void _onPageAspect(int index, double aspect) {
+    if (!mounted) return;
+    final safe = aspect.clamp(0.2, 6.0).toDouble();
+    final old = _pageAspects[index];
+    if (old != null && (old - safe).abs() < 0.005) return;
+    // 探测到真实高度后，如果该页整页位于当前视口上方，下方内容会整体平移；
+    // 同步补偿滚动偏移，保持正在阅读的页面位置不跳动。
+    var adjust = 0.0;
+    if (_scrollController.hasClients && _pages.isNotEmpty) {
+      final width = MediaQuery.sizeOf(context).width;
+      final oldAspect = old ?? _fallbackPageAspect;
+      final oldTop = _verticalOffsetForPage(
+        index,
+        widget.store.readerPrefs,
+        width,
+      );
+      final oldHeight = width * oldAspect;
+      final pos = _scrollController.position;
+      if (oldTop + oldHeight <= pos.pixels + 0.5) {
+        adjust = width * (safe - oldAspect);
+      }
+    }
+    setState(() => _pageAspects[index] = safe);
+    if (adjust != 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final pos = _scrollController.position;
+        final target = (pos.pixels + adjust).clamp(0.0, pos.maxScrollExtent);
+        if ((target - pos.pixels).abs() > 0.5) _scrollController.jumpTo(target);
+      });
+    }
+  }
+
+  /// 长条模式下拖动底部进度条，直接跳到指定页（0 起）。
+  /// 分页模式（左→右 / 右→左，含 reverse）用 PageController.jumpToPage；
+  /// 从上到下模式按每页实际高度累加的偏移跳转。三种阅读方向共用同一套逻辑。
+  void _seekPage(int page) {
+    if (_loading || _pages.isEmpty || !mounted) return;
+    final target = page.clamp(0, _pages.length - 1);
+    final prefs = widget.store.readerPrefs;
+    if (prefs.readingDirection.isPaged) {
+      final c = _pageController;
+      if (c == null || !c.hasClients) return;
+      if ((c.page ?? _current.toDouble()).round() != target) {
+        c.jumpToPage(target);
+      }
+    } else {
+      if (!_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      if (pos.maxScrollExtent > 0) {
+        final width = MediaQuery.sizeOf(context).width;
+        final offset = _verticalOffsetForPage(
+          target,
+          prefs,
+          width,
+        ).clamp(0.0, pos.maxScrollExtent);
+        if ((offset - pos.pixels).abs() > 0.5) {
+          _scrollController.jumpTo(offset);
+        }
+      }
+    }
+    if (target != _current) {
+      setState(() => _current = target);
+      _saveProgress(target);
+      _precacheAround(target);
+    }
   }
 
   void _onVolumeKey(bool up) {
@@ -675,7 +797,7 @@ class _ReaderPageState extends State<ReaderPage> {
                 Positioned(
                   left: 0,
                   right: 0,
-                  bottom: (_chrome ? 88 : 18) + bottomInset,
+                  bottom: (_chrome ? 124 : 18) + bottomInset,
                   child: IgnorePointer(child: Center(child: _hud(p))),
                 ),
               if (_chrome)
@@ -753,26 +875,41 @@ class _ReaderPageState extends State<ReaderPage> {
       );
     }
     if (!p.readingDirection.isPaged) {
-      return ListView.builder(
+      return CustomScrollView(
         controller: _scrollController,
-        padding: EdgeInsets.zero,
-        itemCount: _itemCount,
-        itemBuilder: (ctx, i) {
-          if (i >= _pages.length) {
-            return GestureDetector(
+        physics: const _VerticalReaderScrollPhysics().applyTo(
+          ScrollConfiguration.of(context).getScrollPhysics(context),
+        ),
+        slivers: [
+          SliverVariedExtentList.builder(
+            itemCount: _pages.length,
+            // 每页高度取自已探测到的图片高宽比：条目高度确定后，长条列表在
+            // 大幅/快速滑动或进度条跳转时不会因懒加载高度估算失真而跳回顶部。
+            itemExtentBuilder: (index, dims) =>
+                dims.crossAxisExtent * _pageAspectOf(index) + _verticalGap(p),
+            itemBuilder: (ctx, i) => GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTapUp: (d) => _handleTap(d, p),
-              child: _commentsTail(),
-            );
-          }
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) => _handleTap(d, p),
-            child: _PageImage(page: _pages[i], prefs: p),
-          );
-        },
+              child: _PageAspectProbe(
+                key: ValueKey('reader-page-$i'),
+                page: _pages[i],
+                onAspect: (a) => _onPageAspect(i, a),
+                child: _PageImage(page: _pages[i], prefs: p),
+              ),
+            ),
+          ),
+          if (_hasCommentTail)
+            SliverToBoxAdapter(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) => _handleTap(d, p),
+                child: _commentsTail(),
+              ),
+            ),
+        ],
       );
     }
+
     _pageController ??= PageController(initialPage: _current);
     return PageView.builder(
       controller: _pageController,
@@ -856,11 +993,72 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
+  /// 底部可拖动进度条：拖动即跳到对应页，适配左→右 / 右→左 / 从上到下三种阅读方向。
+  /// 作为底部栏的一部分，随书签等按钮一起显示或隐藏。
+  Widget _pageProgressSlider() {
+    final n = _pages.length;
+    if (n < 2) return const SizedBox.shrink();
+    final maxValue = (n - 1).toDouble();
+    final current = _current.clamp(0, n - 1).toDouble();
+    return SizedBox(
+      height: 30,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 34,
+            child: Text(
+              '${current.toInt() + 1}',
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 10.5,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 2.5,
+                activeTrackColor: Colors.white,
+                inactiveTrackColor: Colors.white24,
+                thumbColor: Colors.white,
+                overlayColor: Colors.white12,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                trackShape: const RoundedRectSliderTrackShape(),
+              ),
+              child: Slider(
+                key: const ValueKey('reader-page-slider'),
+                min: 0,
+                max: maxValue,
+                divisions: n - 1,
+                value: current,
+                onChanged: (v) => _seekPage(v.round()),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 34,
+            child: Text(
+              '$n',
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 10.5,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _bottomBar(ReaderPrefs p) {
     final bottom = MediaQuery.paddingOf(context).bottom;
     final hasChapters = _chapters.length > 1;
     return Container(
-      padding: EdgeInsets.fromLTRB(6, 18, 6, bottom + 8),
+      padding: EdgeInsets.fromLTRB(6, 14, 6, bottom + 8),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -868,75 +1066,231 @@ class _ReaderPageState extends State<ReaderPage> {
           colors: [Color(0x00000000), Color(0xDD000000)],
         ),
       ),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (hasChapters)
-            IconButton(
-              tooltip: '上一话',
-              onPressed: _chapterIndex > 0
-                  ? () => _openChapter(_chapterIndex - 1)
-                  : null,
-              icon: Icon(
-                Icons.skip_previous_rounded,
-                color: _chapterIndex > 0 ? Colors.white : Colors.white24,
+          if (_pages.length > 1)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: _pageProgressSlider(),
+            ),
+          Row(
+            children: [
+              if (hasChapters)
+                IconButton(
+                  tooltip: '上一话',
+                  onPressed: _chapterIndex > 0
+                      ? () => _openChapter(_chapterIndex - 1)
+                      : null,
+                  icon: Icon(
+                    Icons.skip_previous_rounded,
+                    color: _chapterIndex > 0 ? Colors.white : Colors.white24,
+                  ),
+                )
+              else
+                const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _chapter.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      hasChapters
+                          ? '第 ${_chapterIndex + 1} / ${_chapters.length} 话'
+                          : (_loading ? '加载中…' : '共 ${_pages.length} 页'),
+                      style: const TextStyle(
+                        color: Colors.white60,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            )
-          else
-            const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _chapter.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+              if (hasChapters)
+                IconButton(
+                  tooltip: '下一话',
+                  onPressed: _chapterIndex < _chapters.length - 1
+                      ? () => _openChapter(_chapterIndex + 1)
+                      : null,
+                  icon: Icon(
+                    Icons.skip_next_rounded,
+                    color: _chapterIndex < _chapters.length - 1
+                        ? Colors.white
+                        : Colors.white24,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  hasChapters
-                      ? '第 ${_chapterIndex + 1} / ${_chapters.length} 话'
-                      : (_loading ? '加载中…' : '共 ${_pages.length} 页'),
-                  style: const TextStyle(color: Colors.white60, fontSize: 10.5),
+              IconButton(
+                key: const ValueKey('reader-add-bookmark'),
+                tooltip: '添加书签',
+                onPressed: _addBookmark,
+                icon: const Icon(
+                  Icons.bookmark_add_outlined,
+                  color: Colors.white,
                 ),
-              ],
-            ),
-          ),
-          if (hasChapters)
-            IconButton(
-              tooltip: '下一话',
-              onPressed: _chapterIndex < _chapters.length - 1
-                  ? () => _openChapter(_chapterIndex + 1)
-                  : null,
-              icon: Icon(
-                Icons.skip_next_rounded,
-                color: _chapterIndex < _chapters.length - 1
-                    ? Colors.white
-                    : Colors.white24,
               ),
-            ),
-          IconButton(
-            key: const ValueKey('reader-add-bookmark'),
-            tooltip: '添加书签',
-            onPressed: _addBookmark,
-            icon: const Icon(Icons.bookmark_add_outlined, color: Colors.white),
-          ),
-          IconButton(
-            key: const ValueKey('reader-open-settings'),
-            tooltip: '阅读设置',
-            onPressed: _openSettings,
-            icon: const Icon(Icons.tune_rounded, color: Colors.white),
+              IconButton(
+                key: const ValueKey('reader-open-settings'),
+                tooltip: '阅读设置',
+                onPressed: _openSettings,
+                icon: const Icon(Icons.tune_rounded, color: Colors.white),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
+}
+
+/// 长条阅读模式（从上到下）的滚动物理：限制松手后的最大惯性速度，
+/// 避免大幅滑动或短时间连续快滑时惯性一路把列表带到漫画开头。
+class _VerticalReaderScrollPhysics extends ScrollPhysics {
+  const _VerticalReaderScrollPhysics({super.parent});
+
+  /// 松手后允许的最大惯性速度（逻辑像素 / 秒）。约为 1 屏高度的滑动量。
+  static const double maxReaderFlingVelocity = 1800;
+
+  @override
+  _VerticalReaderScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _VerticalReaderScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    final capped = velocity
+        .clamp(-maxReaderFlingVelocity, maxReaderFlingVelocity)
+        .toDouble();
+    return super.createBallisticSimulation(position, capped);
+  }
+}
+
+/// 探测单页图片的真实高宽比（高 / 宽），供长条模式计算每个条目的高度。
+/// 与页面上显示的图片共用同一个图片提供者（本地文件 / 磁盘缓存文件），不会重复下载。
+class _PageAspectProbe extends StatefulWidget {
+  final PageImage page;
+  final ValueChanged<double> onAspect;
+  final Widget child;
+
+  const _PageAspectProbe({
+    super.key,
+    required this.page,
+    required this.onAspect,
+    required this.child,
+  });
+
+  @override
+  State<_PageAspectProbe> createState() => _PageAspectProbeState();
+}
+
+class _PageAspectProbeState extends State<_PageAspectProbe> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  int _seq = 0;
+  bool _reported = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PageAspectProbe oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page.localPath != widget.page.localPath ||
+        oldWidget.page.url != widget.page.url) {
+      _detach();
+      _reported = false;
+      _resolve();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  void _detach() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+    _seq++;
+  }
+
+  Future<void> _resolve() async {
+    final seq = _seq;
+    final page = widget.page;
+    ImageProvider? provider;
+    if (page.localPath.isNotEmpty) {
+      provider = FileImage(File(page.localPath));
+    } else if (page.url.isNotEmpty) {
+      final cache = ImageCacheManager.instance;
+      final headers = SourceRegistry.instance.imageHeadersFor(page.url);
+      if (cache.isReady) {
+        final sync = cache.syncFile(page.url);
+        if (sync != null) {
+          provider = FileImage(sync);
+        } else {
+          try {
+            final file = await cache.fileFor(page.url, headers: headers);
+            if (!mounted || seq != _seq) return;
+            provider = FileImage(file);
+          } catch (_) {
+            return;
+          }
+        }
+      } else {
+        provider = NetworkImage(page.url, headers: headers);
+      }
+    }
+    if (provider == null || !mounted || seq != _seq) return;
+    final stream = provider.resolve(ImageConfiguration.empty);
+    void onImage(ImageInfo info, bool _) {
+      if (_reported) return;
+      final w = info.image.width;
+      final h = info.image.height;
+      if (w <= 0 || h <= 0) return;
+      _reported = true;
+      final ratio = h / w;
+      void apply() {
+        if (!mounted) return;
+        widget.onAspect(ratio);
+      }
+
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+      } else {
+        apply();
+      }
+    }
+
+    final listener = ImageStreamListener(onImage, onError: (_, _) {});
+    _stream = stream;
+    _listener = listener;
+    stream.addListener(listener);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// 单张漫画页：按阅读方向（分页/从上到下）、页面缩放（匹配宽度/适应屏幕）、开页位置（顶部/中心）渲染。
