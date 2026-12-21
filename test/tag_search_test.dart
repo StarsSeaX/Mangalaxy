@@ -21,13 +21,24 @@ class _CriteriaFakeSource extends ComicSource {
   SourceConfig get config => _cfg;
 
   @override
-  Future<List<Comic>> discover(int offset, int limit, bool onlyChinese) async => const [];
+  Future<List<Comic>> discover(int offset, int limit, bool onlyChinese) async =>
+      const [];
 
   @override
-  Future<List<Comic>> search(String query, int offset, int limit, {SearchType type = SearchType.title}) async => const [];
+  Future<List<Comic>> search(
+    String query,
+    int offset,
+    int limit, {
+    SearchType type = SearchType.title,
+  }) async => const [];
 
   @override
-  Future<List<Comic>> searchAuthor(String author, int offset, int limit, {String authorKey = ''}) async {
+  Future<List<Comic>> searchAuthor(
+    String author,
+    int offset,
+    int limit, {
+    String authorKey = '',
+  }) async {
     authorCalls.add('$author::$authorKey');
     if (offset > 0) return const [];
     return const [
@@ -60,7 +71,8 @@ class _CriteriaFakeSource extends ComicSource {
   Future<List<RankItem>> ranking(RankBoard board, int limit) async => const [];
 
   @override
-  Future<ChapterList> chapters(Comic comic, {String group = ''}) async => const ChapterList(items: []);
+  Future<ChapterList> chapters(Comic comic, {String group = ''}) async =>
+      const ChapterList(items: []);
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async => const [];
@@ -80,27 +92,59 @@ void main() {
     expect(normalizeTagName(' 校園 '), '校园');
     expect(normalizeTagName('校园'), '校园');
     expect(normalizeTagName('奇幻'), '奇幻');
+    // 覆盖常用繁体字（不再局限于少量标签用字）
+    expect(normalizeTagName('總之就是非常可愛'), '总之就是非常可爱');
+    expect(normalizeTagName('校園故事'), '校园故事');
+    expect(normalizeTagName('這個人說'), '这个人说');
+    // 简体输入保持不变
+    expect(normalizeTagName('总之就是非常可爱'), '总之就是非常可爱');
   });
 
   test('FeedIntersection：多个条件按作品取交集，翻页与上限生效', () async {
     final a = List.generate(80, (i) => 'w$i');
     final b = List.generate(80, (i) => 'w${i * 2}');
     final calls = <String>[];
-    final inter = FeedIntersection([
-      (off, lim) {
-        calls.add('a:$off:$lim');
-        return Future.value(_page(a, off, lim));
-      },
-      (off, lim) {
-        calls.add('b:$off:$lim');
-        return Future.value(_page(b, off, lim));
-      },
-    ], pageSize: 20, maxItemsPerFeed: 80);
+    final inter = FeedIntersection(
+      [
+        (off, lim) {
+          calls.add('a:$off:$lim');
+          return Future.value(_page(a, off, lim));
+        },
+        (off, lim) {
+          calls.add('b:$off:$lim');
+          return Future.value(_page(b, off, lim));
+        },
+      ],
+      pageSize: 20,
+      maxItemsPerFeed: 80,
+    );
 
     final first = await inter.slice(0, 10);
-    expect(first.map((c) => c.pw), ['w0', 'w2', 'w4', 'w6', 'w8', 'w10', 'w12', 'w14', 'w16', 'w18']);
+    expect(first.map((c) => c.pw), [
+      'w0',
+      'w2',
+      'w4',
+      'w6',
+      'w8',
+      'w10',
+      'w12',
+      'w14',
+      'w16',
+      'w18',
+    ]);
     final second = await inter.slice(10, 10);
-    expect(second.map((c) => c.pw), ['w20', 'w22', 'w24', 'w26', 'w28', 'w30', 'w32', 'w34', 'w36', 'w38']);
+    expect(second.map((c) => c.pw), [
+      'w20',
+      'w22',
+      'w24',
+      'w26',
+      'w28',
+      'w30',
+      'w32',
+      'w34',
+      'w36',
+      'w38',
+    ]);
     // 第一次拉取后已有缓存：翻页不需要从 offset 0 重拉
     expect(calls.where((c) => c.startsWith('a:0:')).length, 1);
     expect(calls.where((c) => c.startsWith('b:0:')).length, 1);
@@ -147,7 +191,11 @@ void main() {
   test('SearchCriteria.cacheKey：条件不同则标识不同', () {
     const c1 = SearchCriteria(tags: ['爱情', '校园']);
     const c2 = SearchCriteria(tags: ['爱情']);
-    const c3 = SearchCriteria(authors: ['作者甲'], authorKeys: ['k1'], tags: ['爱情']);
+    const c3 = SearchCriteria(
+      authors: ['作者甲'],
+      authorKeys: ['k1'],
+      tags: ['爱情'],
+    );
     expect(c1.cacheKey, isNot(c2.cacheKey));
     expect(c1.cacheKey, isNot(c3.cacheKey));
     expect(c1.tagsOnly, isTrue);

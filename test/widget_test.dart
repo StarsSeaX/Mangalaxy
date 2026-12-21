@@ -325,4 +325,44 @@ void main() {
     expect(find.textContaining('甲漫画'), findsOneWidget);
     expect(find.textContaining('魔法少女'), findsOneWidget);
   });
+
+  testWidgets('书架搜索忽略繁简差异：繁体与简体关键词都能互相命中', (tester) async {
+    final store = LocalStore(MemoryKeyValueStore());
+    store.toggleShelf(
+      const Comic(pw: 't', name: '總之就是非常可愛', author: '夢見', status: '連載中'),
+    );
+    store.toggleShelf(
+      const Comic(pw: 's', name: '校园故事', author: '作者', status: '已完结'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildMangaKuTheme(dark: true),
+        home: Scaffold(body: ShelfPage(store: store)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shelf-view-list')));
+    await tester.pumpAndSettle();
+
+    final field = find.byKey(const ValueKey('shelf-search-field'));
+
+    // 简体关键词匹配繁体作品名
+    await tester.enterText(field, '总之');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsOneWidget);
+    expect(find.textContaining('校园故事'), findsNothing);
+
+    // 繁体关键词匹配简体作品名
+    await tester.enterText(field, '校園');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('校园故事'), findsOneWidget);
+    expect(find.textContaining('總之就是非常可愛'), findsNothing);
+
+    // 繁体作者名也能被简体关键词命中
+    await tester.enterText(field, '梦见');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('總之就是非常可愛'), findsOneWidget);
+    expect(find.textContaining('校园故事'), findsNothing);
+  });
 }

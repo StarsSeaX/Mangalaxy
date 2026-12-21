@@ -1,5 +1,5 @@
 /// 应用版本与统一 UA（发版时只改这里 + pubspec.yaml）。
-const String appVersion = '1.10.0';
+const String appVersion = '1.10.1';
 
 const String appUserAgent = 'Mangalaxy/$appVersion (Android; Flutter)';
 
