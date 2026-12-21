@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../data/bounded_pool.dart';
 import '../data/comic_source.dart';
 import '../data/local_store.dart';
 import '../data/source_registry.dart';
@@ -81,7 +82,11 @@ class _ShelfPageState extends State<ShelfPage>
 
   /// 最新话快照同步：进入书架时逐条刷新并写回书架，用于「有新章节」筛选。
   /// 同一作品在 TTL 内不重复请求，失败也等 TTL 后再试，避免频繁打扰源站。
-  static const int _chapterSyncTtlMs = 10 * 60 * 1000;
+  static const int _chapterSyncTtlMs = 30 * 60 * 1000;
+
+  /// 后台同步的并发请求数上限：比串行快数倍，又不会一次压垮源站。
+  static const int _statusSyncConcurrency = 2;
+  static const int _chapterSyncConcurrency = 4;
   final Map<String, int> _chapterSyncAt = {};
   bool _syncingChapters = false;
   bool _chapterSyncScheduled = false;
@@ -226,28 +231,44 @@ class _ShelfPageState extends State<ShelfPage>
     });
   }
 
-  /// 逐条调用各源详情补连载状态（接口有限流风险，串行并留小间隔）。
+  /// 取当前书架里对应条目的最新快照（并发同步时避免用旧快照覆盖别的同步结果）。
+  Comic _currentShelfComic(_ShelfEntry e) {
+    for (final c in widget.store.shelf) {
+      if (c.pw == e.comic.pw &&
+          (e.sourceId.isEmpty ||
+              c.sourceId.isEmpty ||
+              c.sourceId == e.sourceId)) {
+        return c;
+      }
+    }
+    return e.comic;
+  }
+
+  /// 调用各源详情补连载状态：有界并发，单条失败不打断其它作品。
   Future<void> _syncMissingStatuses(List<_ShelfEntry> pending) async {
     if (_syncingStatus) return;
     _syncingStatus = true;
     if (mounted) setState(() {});
     try {
-      // 串行逐条查询（每次真实请求本身有网络耗时，天然错开），降低源站限流概率。
-      for (final e in pending) {
-        if (!mounted) break;
-        final src = e.source;
-        if (src == null) continue;
-        _statusSyncTriedAt[_entryKey(e)] =
-            DateTime.now().millisecondsSinceEpoch;
-        if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) continue;
-        try {
-          final d = await src.detail(e.comic);
-          if (d == null || d.isEmpty) continue;
-          widget.store.updateShelfComic(e.comic.withDetail(d));
-        } catch (_) {
-          // 单条失败（限流 / 网络）不打断其它作品，下次进入书架或点重试再补
-        }
-      }
+      await runBoundedPool(
+        pending,
+        (e) async {
+          final src = e.source;
+          if (src == null) return;
+          _statusSyncTriedAt[_entryKey(e)] =
+              DateTime.now().millisecondsSinceEpoch;
+          if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) return;
+          try {
+            final d = await src.detail(_currentShelfComic(e));
+            if (d == null || d.isEmpty) return;
+            widget.store.updateShelfComic(_currentShelfComic(e).withDetail(d));
+          } catch (_) {
+            // 单条失败（限流 / 网络）不打断其它作品，下次进入书架或点重试再补
+          }
+        },
+        concurrency: _statusSyncConcurrency,
+        shouldContinue: () => mounted,
+      );
     } finally {
       _syncingStatus = false;
       if (mounted) setState(() {});
@@ -284,33 +305,35 @@ class _ShelfPageState extends State<ShelfPage>
     });
   }
 
-  /// 逐条拉目录取最新话（按源内顺序取最后一话）并写回书架快照。
+  /// 拉目录取最新话（按源内顺序取最后一话）并写回书架快照：有界并发。
   /// 最新话与阅读进度决定是否「有新章节」：读过最新话后自动消失。
   Future<void> _syncLatestChapters(List<_ShelfEntry> pending) async {
     if (_syncingChapters) return;
     _syncingChapters = true;
     if (mounted) setState(() {});
     try {
-      for (final e in pending) {
-        if (!mounted) break;
-        final src = e.source;
-        if (src == null) continue;
-        _chapterSyncAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
-        if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) continue;
-        try {
-          final cl = await src.chapters(e.comic);
-          if (cl.items.isEmpty) continue;
-          final latest = cl.items.last;
-          widget.store.updateShelfComic(
-            e.comic.withLatestChapter(
-              cid: latest.cid,
-              chapterName: latest.name,
-            ),
-          );
-        } catch (_) {
-          // 单条失败（限流 / 网络）不打断其它作品；TTL 后再次进入书架会重试
-        }
-      }
+      await runBoundedPool(
+        pending,
+        (e) async {
+          final src = e.source;
+          if (src == null) return;
+          _chapterSyncAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
+          if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) return;
+          try {
+            final cl = await src.chapters(_currentShelfComic(e));
+            if (cl.items.isEmpty) return;
+            final latest = cl.items.last;
+            widget.store.updateShelfComic(
+              _currentShelfComic(e)
+                  .withLatestChapter(cid: latest.cid, chapterName: latest.name),
+            );
+          } catch (_) {
+            // 单条失败（限流 / 网络）不打断其它作品；TTL 后再次进入书架会重试
+          }
+        },
+        concurrency: _chapterSyncConcurrency,
+        shouldContinue: () => mounted,
+      );
     } finally {
       _syncingChapters = false;
       if (mounted) setState(() {});
