@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -471,9 +470,6 @@ class _CoverFace extends StatelessWidget {
               color: style.borderColor,
               width: style.borderWidth,
             ),
-            // 封面右上角与书顶右端相接：书顶倒圆后若这里仍是直角，会留下一个
-            // 探出圆角之外的小尖角，所以右上角同步倒圆。
-            borderRadius: const BorderRadius.only(topRight: Radius.circular(5)),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
           child: Column(
@@ -618,120 +614,113 @@ class _SpineFace extends StatelessWidget {
   Widget build(BuildContext context) {
     final fraction = item.progressFraction.clamp(0.0, 1.0);
     final hasRibbon = style.ribbonColor != null;
-    return ClipRRect(
-      // 书脊左上角与书顶左端相接：同步倒圆，避免留下小尖角。
-      borderRadius: const BorderRadius.only(topLeft: Radius.circular(4)),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: style.spineColors,
-              ),
-              border: Border.all(
-                color: style.borderColor,
-                width: style.borderWidth,
-              ),
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: style.spineColors,
+            ),
+            border: Border.all(
+              color: style.borderColor,
+              width: style.borderWidth,
             ),
           ),
-          // 左侧书脊圆弧高光（最近在读用薄荷绿微光，黑色书用极淡白线）
+        ),
+        // 左侧书脊圆弧高光（最近在读用薄荷绿微光，黑色书用极淡白线）
+        Positioned(
+          left: 1,
+          top: 0,
+          bottom: 0,
+          width: 1.5,
+          child: ColoredBox(
+            color: item.isContinueReading
+                ? Colors.white.withValues(alpha: 0.16)
+                : Colors.white.withValues(alpha: 0.07),
+          ),
+        ),
+        // 顶部书签条：仅「最近在读」的绿色书脊有（参考工程 3.5dp 的 tertiary 条）
+        if (hasRibbon)
           Positioned(
-            left: 1,
+            left: 0,
+            right: 0,
             top: 0,
-            bottom: 0,
-            width: 1.5,
-            child: ColoredBox(
-              color: item.isContinueReading
-                  ? Colors.white.withValues(alpha: 0.16)
-                  : Colors.white.withValues(alpha: 0.07),
-            ),
+            height: 3.5,
+            child: ColoredBox(color: style.ribbonColor!),
           ),
-          // 顶部书签条：仅「最近在读」的绿色书脊有（参考工程 3.5dp 的 tertiary 条）
-          if (hasRibbon)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              height: 3.5,
-              child: ColoredBox(color: style.ribbonColor!),
-            ),
-          Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 1,
-              vertical: hasRibbon ? 8 : 6,
-            ),
-            child: Column(
-              children: [
-                Text(
-                  item.orderNumber.toString().padLeft(2, '0'),
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 7.5,
-                    height: 1.1,
-                    fontWeight: (focused || item.isContinueReading)
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    color: style.numberColor,
-                  ),
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: 1,
+            vertical: hasRibbon ? 8 : 6,
+          ),
+          child: Column(
+            children: [
+              Text(
+                item.orderNumber.toString().padLeft(2, '0'),
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 7.5,
+                  height: 1.1,
+                  fontWeight: (focused || item.isContinueReading)
+                      ? FontWeight.w700
+                      : FontWeight.w500,
+                  color: style.numberColor,
                 ),
-                Expanded(
-                  child: Center(
-                    child: ClipRect(
-                      child: _SpineTitle(
-                        title: item.comic.name,
-                        color: style.titleColor,
-                        maxRuns: maxRuns,
-                      ),
+              ),
+              Expanded(
+                child: Center(
+                  child: ClipRect(
+                    child: _SpineTitle(
+                      title: item.comic.name,
+                      color: style.titleColor,
+                      maxRuns: maxRuns,
                     ),
                   ),
                 ),
-                if (item.hasProgress)
-                  SizedBox(
-                    width: 9,
-                    height: 3,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: ColoredBox(color: style.progressTrack),
-                          ),
-                          Positioned.fill(
-                            child: FractionallySizedBox(
-                              alignment: Alignment.centerLeft,
-                              widthFactor: fraction.clamp(
-                                item.isContinueReading ? 0.15 : 0.12,
-                                1.0,
-                              ),
-                              child: ColoredBox(color: style.progressFill),
+              ),
+              if (item.hasProgress)
+                SizedBox(
+                  width: 9,
+                  height: 3,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: ColoredBox(color: style.progressTrack),
+                        ),
+                        Positioned.fill(
+                          child: FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: fraction.clamp(
+                              item.isContinueReading ? 0.15 : 0.12,
+                              1.0,
                             ),
+                            child: ColoredBox(color: style.progressFill),
                           ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    width: 4,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: style.idleDotBorder,
-                        width: 0.8,
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-              ],
-            ),
+                )
+              else
+                Container(
+                  width: 4,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: style.idleDotBorder, width: 0.8),
+                  ),
+                ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -784,51 +773,7 @@ class _SpineTitle extends StatelessWidget {
   }
 }
 
-/// 把凸四边形（按顺序给出四个顶点）的每个角倒成圆角，返回闭合路径。
-///
-/// 书顶盖是斜放的平行四边形，左右两个锐角（书脊左上角与封面右上角）即使描边改成
-/// 圆角连接，填充本身仍是尖的，看起来像从书角伸出的两个小尖角；把四个顶点用
-/// 二次贝塞尔倒圆后，这两个尖角才会真正消失。
-Path roundedQuadPath(List<Offset> quad, double radius) {
-  final path = Path();
-  if (quad.length != 4) return path;
-  const n = 4;
-  final ins = <Offset>[];
-  final outs = <Offset>[];
-  for (var i = 0; i < n; i++) {
-    final cur = quad[i];
-    final prev = quad[(i - 1 + n) % n];
-    final next = quad[(i + 1) % n];
-    final v1 = prev - cur;
-    final v2 = next - cur;
-    final l1 = v1.distance;
-    final l2 = v2.distance;
-    if (l1 < 1e-6 || l2 < 1e-6) {
-      ins.add(cur);
-      outs.add(cur);
-      continue;
-    }
-    // 倒角半径不超过相邻边长度的 42%，避免短边被完全吃掉
-    final r = math.min(radius, math.min(l1, l2) * 0.42);
-    ins.add(cur + v1 / l1 * r);
-    outs.add(cur + v2 / l2 * r);
-  }
-  path.moveTo(outs[0].dx, outs[0].dy);
-  for (var i = 1; i <= n; i++) {
-    final idx = i % n;
-    path.lineTo(ins[idx].dx, ins[idx].dy);
-    path.quadraticBezierTo(
-      quad[idx].dx,
-      quad[idx].dy,
-      outs[idx].dx,
-      outs[idx].dy,
-    );
-  }
-  path.close();
-  return path;
-}
-
-/// 书顶页边（纸张边）圆角平行四边形。
+/// 书顶页边（纸张边）平行四边形。
 class _TopCapPainter extends CustomPainter {
   final List<Offset> quad;
   final Shelf3dSpineStyle style;
@@ -836,14 +781,15 @@ class _TopCapPainter extends CustomPainter {
 
   const _TopCapPainter(this.quad, this.style, {required this.focused});
 
-  /// 书顶锐角倒圆半径（逻辑像素）：书顶左右两个锐角约 30°，半径足够大才能切掉
-  /// 尖角（只倒 3px 仍会留下一个尖点）；上限由短边长度自动收窄。
-  static const double cornerRadius = 8.0;
-
   @override
   void paint(Canvas canvas, Size size) {
     if (quad.length != 4) return;
-    final path = roundedQuadPath(quad, cornerRadius);
+    final path = Path()
+      ..moveTo(quad[0].dx, quad[0].dy)
+      ..lineTo(quad[1].dx, quad[1].dy)
+      ..lineTo(quad[2].dx, quad[2].dy)
+      ..lineTo(quad[3].dx, quad[3].dy)
+      ..close();
     final rect = Rect.fromLTRB(
       [
         quad[0].dx,
@@ -880,29 +826,23 @@ class _TopCapPainter extends CustomPainter {
         ).createShader(rect),
     );
 
-    // 页边细线（裁剪在圆角路径内，避免线头伸出被倒掉的书角）
+    // 页边细线
     final linePaint = Paint()
       ..color = style.capLine
       ..strokeWidth = 0.7
       ..style = PaintingStyle.stroke;
-    canvas.save();
-    canvas.clipPath(path);
     for (final step in const [0.35, 0.68]) {
       final a = Offset.lerp(quad[0], quad[1], step)!;
       final b = Offset.lerp(quad[3], quad[2], step)!;
       canvas.drawLine(a, b, linePaint);
     }
-    canvas.restore();
 
-    // 顶盖描边：圆角路径 + 圆角连接，左右两个锐角不再伸出尖刺。
     canvas.drawPath(
       path,
       Paint()
         ..color = style.capStroke
         ..style = PaintingStyle.stroke
-        ..strokeWidth = style.capStrokeWidth
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round,
+        ..strokeWidth = style.capStrokeWidth,
     );
   }
 

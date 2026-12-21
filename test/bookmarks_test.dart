@@ -12,8 +12,6 @@ import 'package:mangaku/ui/bookmarks_page.dart';
 import 'package:mangaku/ui/detail_page.dart';
 import 'package:mangaku/ui/me_page.dart';
 import 'package:mangaku/ui/reader_page.dart';
-import 'package:mangaku/ui/shelf_3d.dart';
-import 'package:mangaku/ui/shelf_3d_geometry.dart';
 import 'package:mangaku/ui/shelf_page.dart';
 import 'package:mangaku/ui/theme.dart';
 import 'package:mangaku/ui/widgets.dart';
@@ -541,70 +539,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.shelf, isEmpty);
       expect(find.text('加入书架'), findsOneWidget);
-    });
-  });
-
-  group('3D 书架书顶圆角', () {
-    test('圆角路径把左右两个锐角倒圆，不再延伸到原平行四边形顶点', () {
-      final metrics = Shelf3dGeometry.computeMetrics(393, 420);
-      final pose = Shelf3dGeometry.computePose(
-        index: 0,
-        focus: 0,
-        metrics: metrics,
-      );
-      final quad = pose.topCapQuad;
-      final raw = Path()
-        ..moveTo(quad[0].dx, quad[0].dy)
-        ..lineTo(quad[1].dx, quad[1].dy)
-        ..lineTo(quad[2].dx, quad[2].dy)
-        ..lineTo(quad[3].dx, quad[3].dy)
-        ..close();
-      final rawBounds = raw.getBounds();
-      // Path.getBounds 对二次贝塞尔取的是控制点包围盒，这里沿路径采样求真实边界
-      Rect tightBounds(Path path) {
-        final metric = path.computeMetrics().first;
-        double minX = double.infinity, minY = double.infinity;
-        double maxX = -double.infinity, maxY = -double.infinity;
-        for (var i = 0; i <= 240; i++) {
-          final p = metric
-              .getTangentForOffset(metric.length * i / 240)!
-              .position;
-          if (p.dx < minX) minX = p.dx;
-          if (p.dx > maxX) maxX = p.dx;
-          if (p.dy < minY) minY = p.dy;
-          if (p.dy > maxY) maxY = p.dy;
-        }
-        return Rect.fromLTRB(minX, minY, maxX, maxY);
-      }
-
-      final rounded = tightBounds(roundedQuadPath(quad, 8.0));
-
-      // 原四边形的左右最远点就是两个锐角顶点 p0 / p2
-      expect(rawBounds.left, closeTo(quad[0].dx, 0.01));
-      expect(rawBounds.right, closeTo(quad[2].dx, 0.01));
-      // 圆角后左右两端都向内收，尖角被切掉
-      expect(rounded.left, greaterThan(rawBounds.left + 2.5));
-      expect(rounded.right, lessThan(rawBounds.right - 2.5));
-      // 书顶主体仍然完整
-      expect(rounded.width, greaterThan(rawBounds.width * 0.7));
-      expect(rounded.height, greaterThan(rawBounds.height * 0.7));
-    });
-
-    test('非四边形 / 退化输入不会抛异常', () {
-      expect(
-        roundedQuadPath(const [
-          Offset.zero,
-          Offset(1, 0),
-        ], 3).getBounds().isEmpty,
-        isTrue,
-      );
-      final degenerate = roundedQuadPath(const [
-        Offset.zero,
-        Offset.zero,
-        Offset(10, 0),
-        Offset(0, 10),
-      ], 3);
-      expect(degenerate.getBounds().isEmpty, isFalse);
     });
   });
 }
