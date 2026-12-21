@@ -816,6 +816,11 @@ class _TopCapPainter extends CustomPainter {
         quad[3].dy,
       ].reduce((a, b) => a > b ? a : b),
     );
+    // 书顶盖是斜放的平行四边形，左右两个锐角（p0 与 p2）在默认 miter 描边下
+    // 会向外伸出细长尖角，超出书脊左边缘 / 封面右边缘。这里按书身左右边界
+    // 裁剪，把两个尖角切掉，同时保持书顶与书脊 / 封面的方形轮廓不变。
+    canvas.save();
+    canvas.clipRect(Rect.fromLTRB(rect.left, 0, rect.right, size.height));
     canvas.drawPath(
       path,
       Paint()
@@ -844,6 +849,7 @@ class _TopCapPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = style.capStrokeWidth,
     );
+    canvas.restore();
   }
 
   @override
