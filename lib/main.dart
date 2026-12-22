@@ -11,6 +11,7 @@ import 'data/local_store.dart';
 import 'data/source_registry.dart';
 import 'data/storage.dart';
 import 'ui/discover_page.dart';
+import 'ui/double_back_exit.dart';
 import 'ui/me_page.dart';
 import 'ui/rank_page.dart';
 import 'ui/shelf_page.dart';
@@ -165,44 +166,47 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: IndexedStack(
-          index: _tab,
-          children: [
-            DiscoverPage(key: ValueKey('discover-$_epoch'), store: store),
-            RankPage(key: ValueKey('rank-$_epoch'), store: store),
-            ShelfPage(key: ValueKey('shelf-$_epoch'), store: store),
-            MePage(key: const ValueKey('me'), store: store),
+    // 只在顶层标签页生效：1.5 秒内连按两次返回才退出，避免误触直接关掉应用。
+    return DoubleBackToExit(
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: IndexedStack(
+            index: _tab,
+            children: [
+              DiscoverPage(key: ValueKey('discover-$_epoch'), store: store),
+              RankPage(key: ValueKey('rank-$_epoch'), store: store),
+              ShelfPage(key: ValueKey('shelf-$_epoch'), store: store),
+              MePage(key: const ValueKey('me'), store: store),
+            ],
+          ),
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.explore_outlined),
+              selectedIcon: Icon(Icons.explore),
+              label: '发现',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.leaderboard_outlined),
+              selectedIcon: Icon(Icons.leaderboard),
+              label: '排行',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.collections_bookmark_outlined),
+              selectedIcon: Icon(Icons.collections_bookmark),
+              label: '书架',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.person_outline),
+              selectedIcon: Icon(Icons.person),
+              label: '我的',
+            ),
           ],
         ),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.explore_outlined),
-            selectedIcon: Icon(Icons.explore),
-            label: '发现',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.leaderboard_outlined),
-            selectedIcon: Icon(Icons.leaderboard),
-            label: '排行',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.collections_bookmark_outlined),
-            selectedIcon: Icon(Icons.collections_bookmark),
-            label: '书架',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: '我的',
-          ),
-        ],
       ),
     );
   }
