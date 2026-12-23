@@ -25,6 +25,13 @@ class ReaderPage extends StatefulWidget {
   final int startPage;
   final LocalStore store;
 
+  /// 是否在阅读「全部」分组（来源默认分组）：只有它会刷新书架最新话快照，
+  /// 并在把当前最新话看到最后一页时清除「有新章节」提醒。
+  final bool defaultGroup;
+
+  /// 从书签打开时传入书签 id：页码被截断时回写书签页码，并清除失效标记。
+  final String? bookmarkId;
+
   const ReaderPage({
     super.key,
     required this.comic,
@@ -33,6 +40,8 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startPage,
     required this.store,
+    this.defaultGroup = true,
+    this.bookmarkId,
   });
 
   @override
@@ -59,6 +68,7 @@ class _ReaderPageState extends State<ReaderPage> {
   int _current = 0;
   int _loadSeq = 0;
   bool _chaptersLoading = false;
+  bool _bookmarkSynced = false;
 
   /// 本章读者评论（为空表示没有评论或当前源不提供评论，不追加评论尾页）。
   List<ChapterComment> _comments = const [];
@@ -321,17 +331,32 @@ class _ReaderPageState extends State<ReaderPage> {
         _loading = false;
         _resetPager();
       });
-      if (!widget.store.readerPrefs.readingDirection.isPaged && safe > 0) {
+      // 先按「全部」目录刷新书架最新话快照，再判断是否已看完（避免看完又被提示）。
+      _refreshShelfSnapshot();
+      if (!_bookmarkSynced && widget.bookmarkId != null) {
+        _bookmarkSynced = true;
+        if (safe != widget.startPage) {
+          widget.store.rebindBookmark(widget.bookmarkId!, page: safe);
+        }
+      }
+      if (!widget.store.readerPrefs.readingDirection.isPaged) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !_scrollController.hasClients) return;
-          final pos = _scrollController.position;
-          final target = _verticalOffsetForPage(
-            safe,
-            widget.store.readerPrefs,
-            MediaQuery.sizeOf(context).width,
-          ).clamp(0.0, pos.maxScrollExtent);
-          if ((target - pos.pixels).abs() > 1) _scrollController.jumpTo(target);
+          if (safe > 0) {
+            final pos = _scrollController.position;
+            final target = _verticalOffsetForPage(
+              safe,
+              widget.store.readerPrefs,
+              MediaQuery.sizeOf(context).width,
+            ).clamp(0.0, pos.maxScrollExtent);
+            if ((target - pos.pixels).abs() > 1) {
+              _scrollController.jumpTo(target);
+            }
+          }
+          _checkVerticalEnd();
         });
+      } else if (safe == _pages.length - 1) {
+        _markFinished();
       }
       _saveProgress(safe);
       _precacheAround(safe);
@@ -361,10 +386,68 @@ class _ReaderPageState extends State<ReaderPage> {
         final idx = list.indexWhere((c) => c.cid == _chapter.cid);
         if (idx >= 0) _chapterIndex = idx;
       });
+      _refreshShelfSnapshot();
     } catch (_) {
       // 目录补全失败不影响当前章阅读
     } finally {
       _chaptersLoading = false;
+    }
+  }
+
+  /// 解析当前作品所属来源 id（旧数据没有来源标记时跟随当前源）。
+  String _resolvedSourceId() {
+    if (widget.comic.sourceId.isNotEmpty) return widget.comic.sourceId;
+    return _src?.id ?? '';
+  }
+
+  Comic _resolvedComic() {
+    if (widget.comic.sourceId.isNotEmpty) return widget.comic;
+    final src = _src;
+    if (src == null) return widget.comic;
+    return widget.comic.withSource(src.id, sourceName: src.displayName);
+  }
+
+  /// 用「全部」分组目录刷新书架最新话快照（只有默认分组阅读才调用）。
+  void _refreshShelfSnapshot() {
+    if (!widget.defaultGroup || _chapters.isEmpty) return;
+    final comic = _resolvedComic();
+    if (!widget.store.inShelf(comic.pw, sourceId: comic.sourceId)) return;
+    final latest = _chapters.last;
+    widget.store.updateShelfComic(
+      comic.withLatestChapter(
+        cid: latest.cid,
+        chapterName: latest.name,
+        chapterCount: _chapters.length,
+      ),
+      catalog: List<Chapter>.of(_chapters),
+    );
+  }
+
+  /// 把当前最新话从第一页看到最后一页：记入已见集合，清除「有新章节」提醒。
+  void _markFinished() {
+    if (!widget.defaultGroup || _loading || _pages.isEmpty) return;
+    widget.store.markShelfChapterSeen(
+      pw: widget.comic.pw,
+      sourceId: _resolvedSourceId(),
+      cid: _chapter.cid,
+      chapterName: _chapter.name,
+    );
+  }
+
+  /// 长条模式：滚动到最后一页底部（章节内容末尾）即算看完；评论区不算。
+  void _checkVerticalEnd() {
+    if (!mounted || _loading || _pages.isEmpty || !widget.defaultGroup) return;
+    if (widget.store.readerPrefs.readingDirection.isPaged) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final prefs = widget.store.readerPrefs;
+    final width = MediaQuery.sizeOf(context).width;
+    final lastBottom =
+        _verticalOffsetForPage(_pages.length, prefs, width) -
+        _verticalGap(prefs);
+    if (lastBottom <= 0) return;
+    if (pos.pixels + pos.viewportDimension >= lastBottom - 0.5) {
+      _markFinished();
     }
   }
 
@@ -567,6 +650,7 @@ class _ReaderPageState extends State<ReaderPage> {
   void _onVerticalScroll() {
     if (!mounted || _pages.isEmpty || _loading) return;
     if (!_scrollController.hasClients) return;
+    _checkVerticalEnd();
     final pos = _scrollController.position;
     if (pos.maxScrollExtent <= 0) return;
     final width = MediaQuery.sizeOf(context).width;
@@ -604,6 +688,7 @@ class _ReaderPageState extends State<ReaderPage> {
       }
     }
     setState(() => _pageAspects[index] = safe);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkVerticalEnd());
     if (adjust != 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_scrollController.hasClients) return;
@@ -647,6 +732,10 @@ class _ReaderPageState extends State<ReaderPage> {
       setState(() => _current = target);
       _saveProgress(target);
       _precacheAround(target);
+    }
+    if (widget.defaultGroup && target == _pages.length - 1) {
+      // 通过进度条跳到最后一页也算到达
+      _markFinished();
     }
   }
 
@@ -1114,6 +1203,9 @@ class _ReaderPageState extends State<ReaderPage> {
           setState(() => _current = i);
           _saveProgress(i);
           _precacheAround(i);
+          if (widget.defaultGroup && i == _pages.length - 1) {
+            _markFinished();
+          }
         },
         itemBuilder: (ctx, i) {
           if (i >= _pages.length) {

@@ -55,6 +55,12 @@ class _DetailPageState extends State<DetailPage> {
   String _activeGroup = '';
   bool _switchingGroup = false;
 
+  /// 「全部」分组（来源默认分组）的目录与分组 key：
+  /// 书架最新话快照、加入书架基准只认它，查看 / 切换其他分组不影响。
+  List<Chapter> _defaultChapters = const [];
+  bool _defaultLoaded = false;
+  String _defaultGroupKey = '';
+
   /// 已选中的作者名 / 标签（可多选，点搜索按钮按已选条件查找相关作品）。
   final Set<String> _selectedAuthors = {};
   final Set<String> _selectedTags = {};
@@ -98,6 +104,11 @@ class _DetailPageState extends State<DetailPage> {
           ? await src.chapters(_comic, group: group)
           : await src.chapters(_comic);
       if (!mounted || seq != _reload) return;
+      final isDefault =
+          !switching ||
+          (_defaultLoaded &&
+              _defaultGroupKey.isNotEmpty &&
+              group == _defaultGroupKey);
       setState(() {
         _chapters = cl.items;
         _note = cl.note;
@@ -105,14 +116,28 @@ class _DetailPageState extends State<DetailPage> {
         _activeGroup = cl.activeGroup.isNotEmpty
             ? cl.activeGroup
             : (group ?? _activeGroup);
+        if (isDefault) {
+          _defaultChapters = cl.items;
+          _defaultLoaded = true;
+          if (cl.activeGroup.isNotEmpty) {
+            _defaultGroupKey = cl.activeGroup;
+          } else if (cl.groups.isNotEmpty) {
+            _defaultGroupKey = cl.groups.first.key;
+          }
+          if (_activeGroup.isEmpty) _activeGroup = _defaultGroupKey;
+        }
         _loading = false;
         _switchingGroup = false;
       });
-      // 已在书架：把最新章节快照同步回书架记录，供「有新章节」判断。
-      if (!switching &&
-          _chapters.isNotEmpty &&
+      // 已在书架：只有「全部」分组的目录加载才同步最新话快照，
+      // 查看 / 切换其他分组不写入书架（避免子分组污染「有新章节」）。
+      if (isDefault &&
+          _defaultChapters.isNotEmpty &&
           widget.store.inShelf(_comic.pw, sourceId: _sourceId)) {
-        widget.store.updateShelfComic(_enrichedComic);
+        widget.store.updateShelfComic(
+          _enrichedComic,
+          catalog: List<Chapter>.of(_defaultChapters),
+        );
       }
     } catch (e) {
       if (!mounted || seq != _reload) return;
@@ -130,11 +155,23 @@ class _DetailPageState extends State<DetailPage> {
     var c = _comic;
     final d = _detail;
     if (d != null && !d.isEmpty) c = c.withDetail(d);
-    if (_chapters.isNotEmpty) {
-      final latest = _chapters.last;
-      c = c.withLatestChapter(cid: latest.cid, chapterName: latest.name);
+    // 只用「全部」分组最新话：子分组的最后一话不能写回书架或作为加入基准。
+    if (_defaultChapters.isNotEmpty) {
+      final latest = _defaultChapters.last;
+      c = c.withLatestChapter(
+        cid: latest.cid,
+        chapterName: latest.name,
+        chapterCount: _defaultChapters.length,
+      );
     }
     return c;
+  }
+
+  /// 当前详情页展示的是否为「全部」分组（只有它打开阅读器会参与书架最新话标记）。
+  bool get _isDefaultGroupView {
+    if (!_defaultLoaded) return true;
+    if (_groups.length <= 1) return true;
+    return _activeGroup == _defaultGroupKey;
   }
 
   /// 详情补充信息与目录并行加载；失败只保留列表数据里的简介 / 标签，不打断目录。
@@ -145,7 +182,12 @@ class _DetailPageState extends State<DetailPage> {
       setState(() => _detail = d);
       // 已在书架：把详情里的状态 / 简介 / 标签同步回书架记录
       if (widget.store.inShelf(_comic.pw, sourceId: _sourceId)) {
-        widget.store.updateShelfComic(_enrichedComic);
+        widget.store.updateShelfComic(
+          _enrichedComic,
+          catalog: _defaultChapters.isEmpty
+              ? null
+              : List<Chapter>.of(_defaultChapters),
+        );
       }
     } catch (_) {
       // 详情接口限流等情况：静默忽略
@@ -233,6 +275,7 @@ class _DetailPageState extends State<DetailPage> {
               chapters: _chapters,
               startPage: page,
               store: widget.store,
+              defaultGroup: _isDefaultGroupView,
             ),
           ),
         )
@@ -779,8 +822,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 最新章节（目录按从早到晚排列，最后一话即最新话）。
-  Chapter? get _latestChapter => _chapters.isEmpty ? null : _chapters.last;
+  /// 最新章节（固定取「全部」分组，目录按从早到晚排列，最后一话即最新话）。
+  Chapter? get _latestChapter =>
+      _defaultChapters.isEmpty ? null : _defaultChapters.last;
 
   /// 合并详情接口与列表数据的展示字段（详情加载失败时退化为列表里已有的简介 / 标签）。
   String get _statusText {

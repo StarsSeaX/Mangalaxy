@@ -320,12 +320,17 @@ class _ShelfPageState extends State<ShelfPage>
           _chapterSyncAt[_entryKey(e)] = DateTime.now().millisecondsSinceEpoch;
           if (!widget.store.inShelf(e.comic.pw, sourceId: e.sourceId)) return;
           try {
+            // 只拉「全部」分组目录：其他分组的更新不参与「有新章节」。
             final cl = await src.chapters(_currentShelfComic(e));
             if (cl.items.isEmpty) return;
             final latest = cl.items.last;
             widget.store.updateShelfComic(
-              _currentShelfComic(e)
-                  .withLatestChapter(cid: latest.cid, chapterName: latest.name),
+              _currentShelfComic(e).withLatestChapter(
+                cid: latest.cid,
+                chapterName: latest.name,
+                chapterCount: cl.items.length,
+              ),
+              catalog: List<Chapter>.of(cl.items),
             );
           } catch (_) {
             // 单条失败（限流 / 网络）不打断其它作品；TTL 后再次进入书架会重试
@@ -417,7 +422,7 @@ class _ShelfPageState extends State<ShelfPage>
       case 'reading':
         return e.progress != null;
       case 'new':
-        return e.comic.hasNewChapters(e.progress);
+        return e.comic.hasNewChapters;
       case 'ongoing':
         return status.contains('连载');
       case 'completed':
@@ -471,7 +476,7 @@ class _ShelfPageState extends State<ShelfPage>
   int _countFor(List<_ShelfEntry> all, String filter) {
     return switch (filter) {
       'reading' => all.where((e) => e.progress != null).length,
-      'new' => all.where((e) => e.comic.hasNewChapters(e.progress)).length,
+      'new' => all.where((e) => e.comic.hasNewChapters).length,
       'ongoing' =>
         all
             .where((e) => normalizeStatusText(e.comic.status).contains('连载'))
@@ -1389,7 +1394,7 @@ class _ShelfPageState extends State<ShelfPage>
                       _badge('最近在读', palette, scheme, accent: true)
                     else if (p != null)
                       _badge('在读', palette, scheme),
-                    if (c.hasNewChapters(p)) ...[
+                    if (c.hasNewChapters) ...[
                       const SizedBox(width: 6),
                       _badge(
                         '有新章节',
@@ -1599,7 +1604,7 @@ class _ShelfPageState extends State<ShelfPage>
                       top: 6,
                       child: _sourceChip(e, scheme, compact: true),
                     ),
-                  if (e.comic.hasNewChapters(p))
+                  if (e.comic.hasNewChapters)
                     Positioned(
                       left: 6,
                       bottom: 6,
@@ -1732,7 +1737,7 @@ class _ShelfPageState extends State<ShelfPage>
                           : palette.accent,
                     ),
                   ),
-                  if (c.hasNewChapters(p))
+                  if (c.hasNewChapters)
                     Padding(
                       padding: const EdgeInsets.only(top: 5),
                       child: Align(

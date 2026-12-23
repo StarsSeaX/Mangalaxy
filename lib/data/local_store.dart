@@ -183,18 +183,7 @@ class LocalStore extends ChangeNotifier {
               id = '$id-${out.length}';
               seen.add(id);
             }
-            out.add(
-              id == b.id
-                  ? b
-                  : Bookmark(
-                      id: id,
-                      name: b.name,
-                      comic: b.comic,
-                      chapter: b.chapter,
-                      page: b.page,
-                      createdAt: b.createdAt,
-                    ),
-            );
+            out.add(id == b.id ? b : b.copyWith(id: id));
           }
           _bookmarks = out;
         }
@@ -202,6 +191,66 @@ class LocalStore extends ChangeNotifier {
     } catch (_) {
       _bookmarks = [];
     }
+    _migrateLegacySeen();
+  }
+
+  /// 旧数据升级：用旧的「加入书架时最新话」建立已见集合；
+  /// 升级前进度已停在最新话的，把最新话补入已见，避免已读完的作品突然冒提醒。
+  void _migrateLegacySeen() {
+    var changed = false;
+    for (var i = 0; i < _shelf.length; i++) {
+      final c = _shelf[i];
+      if (c.seenChapters.isNotEmpty || c.hasPendingRollback) continue;
+      final seen = <SeenChapter>[];
+      if (c.hasAddedLatest) {
+        seen.add(
+          SeenChapter.fromChapter(
+            sourceId: c.sourceId,
+            cid: c.addedLatestCid,
+            name: c.addedLatestName,
+          ),
+        );
+      } else if (c.hasLatestChapter) {
+        // 更早的数据没有加入基准：以已有最新话作为基准，避免升级即误报
+        seen.add(
+          SeenChapter.fromChapter(
+            sourceId: c.sourceId,
+            cid: c.latestChapterCid,
+            name: c.latestChapterName,
+          ),
+        );
+      }
+      final p = progress(c.pw, sourceId: c.sourceId);
+      if (p != null && c.hasLatestChapter) {
+        final latest = SeenChapter.fromChapter(
+          sourceId: c.sourceId,
+          cid: c.latestChapterCid,
+          name: c.latestChapterName,
+        );
+        if (latest.matchesChapter(
+              sourceId: c.sourceId,
+              cid: p.cid,
+              name: p.chapterName,
+            ) &&
+            !seen.any(
+              (s) => s.matchesChapter(
+                sourceId: latest.sourceId,
+                cid: latest.cid,
+                name: latest.name,
+              ),
+            )) {
+          seen.insert(0, latest);
+        }
+      }
+      if (seen.isEmpty && !c.hasAddedLatest && !c.hasLatestChapter) continue;
+      _shelf[i] = c.copyWith(
+        seenChapters: seen,
+        addedLatestCid: '',
+        addedLatestName: '',
+      );
+      changed = true;
+    }
+    if (changed) _saveShelf();
   }
 
   /// 测试用：重新从存储读取。
@@ -330,14 +379,7 @@ class LocalStore extends ChangeNotifier {
             ? sourceName
             : b.comic.sourceName,
       );
-      _bookmarks[i] = Bookmark(
-        id: b.id,
-        name: b.name,
-        comic: nextComic,
-        chapter: b.chapter,
-        page: b.page,
-        createdAt: b.createdAt,
-      );
+      _bookmarks[i] = b.copyWith(comic: nextComic);
       changed = true;
     }
     if (changed) {
@@ -481,6 +523,42 @@ class LocalStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 标记 / 清除书签的「章节不可用」状态。
+  bool setBookmarkInvalid(String id, bool invalid) {
+    final i = _bookmarks.indexWhere((b) => b.id == id);
+    if (i < 0 || _bookmarks[i].invalid == invalid) return false;
+    _bookmarks[i] = _bookmarks[i].copyWith(invalid: invalid);
+    _saveBookmarks();
+    notifyListeners();
+    return true;
+  }
+
+  /// 书签打开成功后改绑到找回的章节 / 页码，并清除失效标记。
+  /// 参数为空表示沿用原值；没有实际变化时返回 false。
+  bool rebindBookmark(String id, {Comic? comic, Chapter? chapter, int? page}) {
+    final i = _bookmarks.indexWhere((b) => b.id == id);
+    if (i < 0) return false;
+    final old = _bookmarks[i];
+    final next = old.copyWith(
+      comic: comic ?? old.comic,
+      chapter: chapter ?? old.chapter,
+      page: page != null ? (page < 0 ? 0 : page) : old.page,
+      invalid: false,
+    );
+    final same =
+        next.comic.pw == old.comic.pw &&
+        next.comic.sourceId == old.comic.sourceId &&
+        next.chapter.cid == old.chapter.cid &&
+        next.chapter.name == old.chapter.name &&
+        next.page == old.page &&
+        next.invalid == old.invalid;
+    if (same) return false;
+    _bookmarks[i] = next;
+    _saveBookmarks();
+    notifyListeners();
+    return true;
+  }
+
   void _saveBookmarks() {
     _kv.setString(
       _keyBookmarks,
@@ -501,13 +579,9 @@ class LocalStore extends ChangeNotifier {
       _shelf.removeAt(i);
       added = false;
     } else {
-      // 以加入书架这一刻的最新话为基准：之后出现更新的章节才会提示「有新章节」。
-      final entry = c.hasLatestChapter
-          ? c.withAddedLatest(
-              cid: c.latestChapterCid,
-              chapterName: c.latestChapterName,
-            )
-          : c;
+      // 以加入书架这一刻「全部」分组的最新话为基准放进已见集合，不提示；
+      // 移出后重新加入也按当前最新话重建，旧已见集合不沿用。
+      final entry = c.resetForShelf();
       _shelf.insert(0, entry);
       added = true;
     }
@@ -528,9 +602,13 @@ class LocalStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 用较新的作品快照（详情里的状态 / 简介 / 标签等）更新书架里的同一条记录。
-  /// 空字段不覆盖已有值；内容没变化返回 false 且不触发通知。
-  bool updateShelfComic(Comic updated) {
+  /// 用较新的作品快照更新书架里的同一条记录，并按「有新章节」规则处理最新话快照：
+  /// - 正常更新（最新话变化、章节数未减少）立即接受；
+  /// - 最新话变化且章节数减少视为可疑回退，连续两次同步一致才接受；
+  /// - 确认回退（下架）时清理已见集合里不在当前目录的章节；
+  /// - 首次拿到快照且已见集合为空时静默记为基准，不误报。
+  /// 空字段不覆盖已有值；内容没变化返回 false。
+  bool updateShelfComic(Comic updated, {List<Chapter>? catalog}) {
     var i = _shelf.indexWhere(
       (x) => x.pw == updated.pw && x.sourceId == updated.sourceId,
     );
@@ -543,7 +621,7 @@ class LocalStore extends ChangeNotifier {
     }
     if (i < 0) return false;
     final old = _shelf[i];
-    final merged = Comic(
+    var merged = Comic(
       pw: old.pw,
       name: updated.name.isNotEmpty ? updated.name : old.name,
       cover: updated.cover.isNotEmpty ? updated.cover : old.cover,
@@ -562,37 +640,179 @@ class LocalStore extends ChangeNotifier {
       ),
       tags: updated.tags.isNotEmpty ? updated.tags : old.tags,
       year: updated.year > 0 ? updated.year : old.year,
-      latestChapterCid: updated.hasLatestChapter
-          ? updated.latestChapterCid
-          : old.latestChapterCid,
-      latestChapterName: updated.hasLatestChapter
-          ? updated.latestChapterName
-          : old.latestChapterName,
-      // 基准一经写入不再变化；旧数据没有基准时用此前记录过的最新话（或本次最新话）补上，
-      // 避免刚升级就把已有的「最新话」误报成新章节。
-      addedLatestCid: old.hasAddedLatest
-          ? old.addedLatestCid
-          : (updated.hasAddedLatest
-                ? updated.addedLatestCid
-                : (old.latestChapterCid.isNotEmpty
-                      ? old.latestChapterCid
-                      : (updated.hasLatestChapter
-                            ? updated.latestChapterCid
-                            : ''))),
-      addedLatestName: old.hasAddedLatest
-          ? old.addedLatestName
-          : (updated.hasAddedLatest
-                ? updated.addedLatestName
-                : (old.latestChapterName.isNotEmpty
-                      ? old.latestChapterName
-                      : (updated.hasLatestChapter
-                            ? updated.latestChapterName
-                            : ''))),
+      latestChapterCid: old.latestChapterCid,
+      latestChapterName: old.latestChapterName,
+      latestChapterCount: old.latestChapterCount,
+      seenChapters: old.seenChapters,
+      pendingLatestCid: old.pendingLatestCid,
+      pendingLatestName: old.pendingLatestName,
+      pendingLatestCount: old.pendingLatestCount,
+      addedLatestCid: old.addedLatestCid,
+      addedLatestName: old.addedLatestName,
     );
+
+    if (updated.hasLatestChapter) {
+      final newCid = updated.latestChapterCid;
+      final newName = updated.latestChapterName;
+      final newCount = updated.latestChapterCount;
+      if (!merged.hasLatestChapter) {
+        // 首次拿到「全部」最新话
+        merged = merged.copyWith(
+          latestChapterCid: newCid,
+          latestChapterName: newName,
+          latestChapterCount: newCount,
+          pendingLatestCid: '',
+          pendingLatestName: '',
+          pendingLatestCount: 0,
+        );
+        if (merged.seenChapters.isEmpty) {
+          merged = merged.withSeenChapter(
+            SeenChapter.fromChapter(
+              sourceId: merged.sourceId,
+              cid: newCid,
+              name: newName,
+            ),
+          );
+        }
+      } else if (_sameChapterSnapshot(
+        merged.latestChapterCid,
+        merged.latestChapterName,
+        newCid,
+        newName,
+      )) {
+        // 最新话没变：只同步章节数，并清掉之前待确认的回退
+        final countChanged =
+            newCount > 0 && newCount != merged.latestChapterCount;
+        if (countChanged || merged.hasPendingRollback) {
+          merged = merged.copyWith(
+            latestChapterCount: newCount > 0
+                ? newCount
+                : merged.latestChapterCount,
+            pendingLatestCid: '',
+            pendingLatestName: '',
+            pendingLatestCount: 0,
+          );
+        }
+      } else {
+        final oldCount = merged.latestChapterCount;
+        final suspicious = newCount > 0 && oldCount > 0 && newCount < oldCount;
+        if (suspicious) {
+          final samePending =
+              merged.hasPendingRollback &&
+              _sameChapterSnapshot(
+                merged.pendingLatestCid,
+                merged.pendingLatestName,
+                newCid,
+                newName,
+              ) &&
+              merged.pendingLatestCount == newCount;
+          if (samePending) {
+            // 连续两次同步一致：接受回退，并清理已不在当前目录里的已见章节
+            var next = merged.copyWith(
+              latestChapterCid: newCid,
+              latestChapterName: newName,
+              latestChapterCount: newCount,
+              pendingLatestCid: '',
+              pendingLatestName: '',
+              pendingLatestCount: 0,
+            );
+            if (catalog != null && catalog.isNotEmpty) {
+              next = next.withSeenPruned(catalog);
+            }
+            merged = next;
+          } else {
+            // 第一次见到可疑回退：先记录，保留原快照与已见集合
+            merged = merged.copyWith(
+              pendingLatestCid: newCid,
+              pendingLatestName: newName,
+              pendingLatestCount: newCount,
+            );
+          }
+        } else {
+          merged = merged.copyWith(
+            latestChapterCid: newCid,
+            latestChapterName: newName,
+            latestChapterCount: newCount > 0
+                ? newCount
+                : merged.latestChapterCount,
+            pendingLatestCid: '',
+            pendingLatestName: '',
+            pendingLatestCount: 0,
+          );
+        }
+      }
+    }
+
     if (_sameComicSnapshot(old, merged)) return false;
     _shelf[i] = merged;
     _saveShelf();
+    if (_visibleComicChanged(old, merged)) notifyListeners();
+    return true;
+  }
+
+  /// 同一来源下两话是否为同一话：cid 相同或归一化名称相同。
+  static bool _sameChapterSnapshot(
+    String cidA,
+    String nameA,
+    String cidB,
+    String nameB,
+  ) {
+    if (cidA.isNotEmpty && cidB.isNotEmpty && cidA == cidB) return true;
+    final a = normalizeTagName(nameA);
+    final b = normalizeTagName(nameB);
+    return a.isNotEmpty && b.isNotEmpty && a == b;
+  }
+
+  /// 读完「全部」当前最新话（划到最后一页）后调用：把该话记入已见集合。
+  /// 只认书架记录里的当前最新话（同来源按 cid / 名称，跨来源按名称兜底），
+  /// 因此旧章节、子分组章节或已经过时的最新话都不会清除提醒。
+  bool markShelfChapterSeen({
+    required String pw,
+    required String sourceId,
+    required String cid,
+    required String chapterName,
+  }) {
+    var i = _shelf.indexWhere((x) => x.pw == pw && x.sourceId == sourceId);
+    if (i < 0) {
+      i = _shelf.indexWhere(
+        (x) =>
+            x.pw == pw &&
+            (x.sourceId.isEmpty || sourceId.isEmpty || x.sourceId == sourceId),
+      );
+    }
+    if (i < 0) return false;
+    final old = _shelf[i];
+    if (!old.hasLatestChapter) return false;
+    final latest = SeenChapter.fromChapter(
+      sourceId: old.sourceId,
+      cid: old.latestChapterCid,
+      name: old.latestChapterName,
+    );
+    if (!latest.matchesChapter(
+      sourceId: sourceId,
+      cid: cid,
+      name: chapterName,
+    )) {
+      return false;
+    }
+    final entry = SeenChapter.fromChapter(
+      sourceId: old.sourceId.isNotEmpty ? old.sourceId : sourceId,
+      cid: old.latestChapterCid,
+      name: old.latestChapterName,
+    );
+    final next = old.withSeenChapter(entry);
+    if (identical(next, old)) return false;
+    _shelf[i] = next;
+    _saveShelf();
     notifyListeners();
+    return true;
+  }
+
+  static bool _sameSeenList(List<SeenChapter> a, List<SeenChapter> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
     return true;
   }
 
@@ -611,14 +831,52 @@ class LocalStore extends ChangeNotifier {
       a.tags.join('\u0001') == b.tags.join('\u0001') &&
       a.latestChapterCid == b.latestChapterCid &&
       a.latestChapterName == b.latestChapterName &&
+      a.latestChapterCount == b.latestChapterCount &&
+      _sameSeenList(a.seenChapters, b.seenChapters) &&
+      a.pendingLatestCid == b.pendingLatestCid &&
+      a.pendingLatestName == b.pendingLatestName &&
+      a.pendingLatestCount == b.pendingLatestCount &&
       a.addedLatestCid == b.addedLatestCid &&
       a.addedLatestName == b.addedLatestName;
 
+  /// 可见快照是否变化（忽略仅用于二次确认的待确认回退字段）。
+  static bool _visibleComicChanged(Comic a, Comic b) =>
+      !(a.pw == b.pw &&
+          a.name == b.name &&
+          a.cover == b.cover &&
+          a.author == b.author &&
+          a.sourceId == b.sourceId &&
+          a.sourceName == b.sourceName &&
+          a.popular == b.popular &&
+          a.brief == b.brief &&
+          a.status == b.status &&
+          a.year == b.year &&
+          a.authorKeys.join('\u0001') == b.authorKeys.join('\u0001') &&
+          a.tags.join('\u0001') == b.tags.join('\u0001') &&
+          a.latestChapterCid == b.latestChapterCid &&
+          a.latestChapterName == b.latestChapterName &&
+          a.latestChapterCount == b.latestChapterCount &&
+          _sameSeenList(a.seenChapters, b.seenChapters) &&
+          a.addedLatestCid == b.addedLatestCid &&
+          a.addedLatestName == b.addedLatestName);
+
   /// 把书架 / 历史 / 进度里属于 [from] 的记录迁移到 [to]（换源或重新关联数据源时用）。
+  /// 已见集合保留下来（跨来源按归一化名称匹配）；新快照刷新后旧进度如停在最新话则补入已见。
   /// 返回是否真的改动了数据。
   bool migrateComic(Comic from, Comic to) {
     if (to.pw.isEmpty || to.sourceId.isEmpty) return false;
     var changed = false;
+
+    final oldKey = _progressKeyOf(from.pw, from.sourceId);
+    Progress? oldP = _progress.remove(oldKey);
+    if (oldP == null && from.sourceId.isNotEmpty) {
+      oldP = _progress.remove(from.pw);
+    }
+    if (oldP == null && oldKey != from.pw) oldP = _progress.remove(from.pw);
+    if (oldP != null) {
+      _progress[_progressKeyOf(to.pw, to.sourceId)] = oldP;
+      changed = true;
+    }
 
     var i = _shelf.indexWhere(
       (x) => x.pw == from.pw && x.sourceId == from.sourceId,
@@ -629,32 +887,42 @@ class LocalStore extends ChangeNotifier {
       );
     }
     if (i >= 0) {
-      // 换源后目录/最新话快照会随详情重新同步；这里先沿用旧快照避免闪一下丢失。
       final old = _shelf[i];
-      var migrated = to.hasLatestChapter
-          ? to
-          : to.withLatestChapter(
-              cid: old.latestChapterCid,
-              chapterName: old.latestChapterName,
-            );
-      if (!migrated.hasAddedLatest && old.hasAddedLatest) {
-        migrated = migrated.withAddedLatest(
-          cid: old.addedLatestCid,
-          chapterName: old.addedLatestName,
+      // 换源后目录/最新话快照会随详情重新同步；这里先沿用旧快照与已见集合。
+      final hasNewLatest = to.hasLatestChapter;
+      var migrated = to.copyWith(
+        latestChapterCid: hasNewLatest
+            ? to.latestChapterCid
+            : old.latestChapterCid,
+        latestChapterName: hasNewLatest
+            ? to.latestChapterName
+            : old.latestChapterName,
+        latestChapterCount: hasNewLatest
+            ? to.latestChapterCount
+            : old.latestChapterCount,
+        seenChapters: old.seenChapters,
+        pendingLatestCid: '',
+        pendingLatestName: '',
+        pendingLatestCount: 0,
+        addedLatestCid: '',
+        addedLatestName: '',
+      );
+      // 换源后旧进度如已停在最新话，补入已见，避免误报
+      if (oldP != null && migrated.hasLatestChapter) {
+        final latest = SeenChapter.fromChapter(
+          sourceId: migrated.sourceId,
+          cid: migrated.latestChapterCid,
+          name: migrated.latestChapterName,
         );
+        if (latest.matchesChapter(
+          sourceId: migrated.sourceId,
+          cid: oldP.cid,
+          name: oldP.chapterName,
+        )) {
+          migrated = migrated.withSeenChapter(latest);
+        }
       }
       _shelf[i] = migrated;
-      changed = true;
-    }
-
-    final oldKey = _progressKeyOf(from.pw, from.sourceId);
-    Progress? oldP = _progress.remove(oldKey);
-    if (oldP == null && from.sourceId.isNotEmpty) {
-      oldP = _progress.remove(from.pw);
-    }
-    if (oldP == null && oldKey != from.pw) oldP = _progress.remove(from.pw);
-    if (oldP != null) {
-      _progress[_progressKeyOf(to.pw, to.sourceId)] = oldP;
       changed = true;
     }
 
@@ -698,14 +966,7 @@ class LocalStore extends ChangeNotifier {
     for (var j = 0; j < _bookmarks.length; j++) {
       final b = _bookmarks[j];
       if (!_sameComic(b.comic, from.pw, from.sourceId)) continue;
-      _bookmarks[j] = Bookmark(
-        id: b.id,
-        name: b.name,
-        comic: to,
-        chapter: b.chapter,
-        page: b.page,
-        createdAt: b.createdAt,
-      );
+      _bookmarks[j] = b.copyWith(comic: to);
       bookmarkChanged = true;
     }
     if (bookmarkChanged) {

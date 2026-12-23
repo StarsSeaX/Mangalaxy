@@ -3,6 +3,69 @@ library;
 
 import 'data/zh_convert.dart';
 
+/// 已见最新话记录：用户在加入书架时看到、或完整看完过的最新话。
+/// 同一来源优先按 cid 匹配（名称相同也视为同一话），跨来源用归一化名称兜底。
+class SeenChapter {
+  final String sourceId;
+  final String cid;
+
+  /// 归一化后的章节名（转小写、折叠繁简、去空白）。
+  final String name;
+
+  SeenChapter({this.sourceId = '', this.cid = '', String name = ''})
+    : name = normalizeTagName(name);
+
+  factory SeenChapter.fromChapter({
+    required String sourceId,
+    required String cid,
+    required String name,
+  }) => SeenChapter(sourceId: sourceId, cid: cid, name: name);
+
+  bool get isEmpty => cid.isEmpty && name.isEmpty;
+
+  /// 是否与给定章节为同一话。
+  bool matchesChapter({
+    required String sourceId,
+    required String cid,
+    required String name,
+  }) {
+    final otherName = normalizeTagName(name);
+    final sameSource =
+        this.sourceId.isEmpty || sourceId.isEmpty || this.sourceId == sourceId;
+    if (sameSource) {
+      if (this.cid.isNotEmpty && cid.isNotEmpty && this.cid == cid) return true;
+      return this.name.isNotEmpty &&
+          otherName.isNotEmpty &&
+          this.name == otherName;
+    }
+    return this.name.isNotEmpty &&
+        otherName.isNotEmpty &&
+        this.name == otherName;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'sourceId': sourceId,
+    'cid': cid,
+    'name': name,
+  };
+
+  factory SeenChapter.fromJson(Map<String, dynamic> o) => SeenChapter(
+    sourceId: '${o['sourceId'] ?? ''}',
+    cid: '${o['cid'] ?? ''}',
+    name: '${o['name'] ?? ''}',
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is SeenChapter &&
+      other.sourceId == sourceId &&
+      other.cid == cid &&
+      other.name == name;
+
+  @override
+  int get hashCode => Object.hash(sourceId, cid, name);
+}
+
 class Comic {
   /// 源内唯一 id。MangaDex 是 UUID，其它源可能是 path_word 之类。
   final String pw;
@@ -25,13 +88,27 @@ class Comic {
   final List<String> tags;
   final int year;
 
-  /// 最近一次刷新目录时看到的最新话 id / 名称。
+  /// 最近一次刷新「全部」分组目录时看到的最新话（cid / 名称 / 章节数）。
   final String latestChapterCid;
   final String latestChapterName;
+  final int latestChapterCount;
 
-  /// 加入书架时的最新话快照（基准）：之后出现更新的章节才算「有新章节」。
+  /// 已见最新话集合：加入书架时看到的最新话 + 完整看完的最新话，最多 20 条。
+  /// 「有新章节」= 当前「全部」最新话不在这个集合里。
+  final List<SeenChapter> seenChapters;
+
+  /// 疑似回退（最新话变化且章节数减少）的待确认结果：
+  /// 连续两次同步一致才接受，确认前保留原快照与已见集合。
+  final String pendingLatestCid;
+  final String pendingLatestName;
+  final int pendingLatestCount;
+
+  /// 旧版「加入书架时最新话基准」字段：只用于读取旧数据时迁移进 [seenChapters]。
   final String addedLatestCid;
   final String addedLatestName;
+
+  /// 已见集合最多保留的条数。
+  static const int maxSeenChapters = 20;
 
   const Comic({
     required this.pw,
@@ -48,6 +125,11 @@ class Comic {
     this.year = 0,
     this.latestChapterCid = '',
     this.latestChapterName = '',
+    this.latestChapterCount = 0,
+    this.seenChapters = const [],
+    this.pendingLatestCid = '',
+    this.pendingLatestName = '',
+    this.pendingLatestCount = 0,
     this.addedLatestCid = '',
     this.addedLatestName = '',
   });
@@ -56,125 +138,168 @@ class Comic {
   bool get hasLatestChapter =>
       latestChapterCid.isNotEmpty || latestChapterName.isNotEmpty;
 
-  /// 是否已记录加入书架时的最新话基准。
+  /// 旧版数据是否记录了加入书架时的基准。
   bool get hasAddedLatest =>
       addedLatestCid.isNotEmpty || addedLatestName.isNotEmpty;
 
-  /// 加入书架后是否出现比基准更新的章节（兼容章节 id 变化：id 或名称任一相同视为同一话）。
-  bool get hasNewChapterSinceAdded {
-    if (!hasLatestChapter || !hasAddedLatest) return false;
-    final sameCid =
-        addedLatestCid.isNotEmpty && addedLatestCid == latestChapterCid;
-    final sameName =
-        addedLatestName.isNotEmpty && addedLatestName == latestChapterName;
-    return !(sameCid || sameName);
-  }
+  /// 当前「全部」最新话是否已在已见集合里。
+  bool get isLatestSeen =>
+      hasLatestChapter &&
+      seenChapters.any(
+        (s) => s.matchesChapter(
+          sourceId: sourceId,
+          cid: latestChapterCid,
+          name: latestChapterName,
+        ),
+      );
 
-  /// 阅读进度是否已经停在最新话（章节 id 一致；数据源迁移后按章节名兜底）。
-  bool isLatestChapterRead(Progress? p) {
-    if (p == null) return false;
-    if (latestChapterCid.isNotEmpty && p.cid == latestChapterCid) return true;
-    if (latestChapterName.isNotEmpty && p.chapterName == latestChapterName) {
-      return true;
-    }
-    return false;
-  }
+  /// 是否有新章节：当前「全部」最新话不在已见集合里。
+  bool get hasNewChapters => hasLatestChapter && !isLatestSeen;
 
-  /// 是否有新章节：加入书架后出现更新的最新章节，且用户还没读到最新话；
-  /// 读过最新话后自动消失。
-  bool hasNewChapters(Progress? p) =>
-      hasNewChapterSinceAdded && !isLatestChapterRead(p);
+  /// 是否存在待确认的可疑回退。
+  bool get hasPendingRollback =>
+      pendingLatestCid.isNotEmpty || pendingLatestName.isNotEmpty;
 
-  /// 记录最新话快照（内容不变时返回自身，避免无意义的书架写盘）。
-  Comic withLatestChapter({required String cid, required String chapterName}) {
-    if (latestChapterCid == cid && latestChapterName == chapterName) {
+  Comic copyWith({
+    String? pw,
+    String? name,
+    String? cover,
+    String? author,
+    String? sourceId,
+    String? sourceName,
+    List<String>? authorKeys,
+    int? popular,
+    String? brief,
+    String? status,
+    List<String>? tags,
+    int? year,
+    String? latestChapterCid,
+    String? latestChapterName,
+    int? latestChapterCount,
+    List<SeenChapter>? seenChapters,
+    String? pendingLatestCid,
+    String? pendingLatestName,
+    int? pendingLatestCount,
+    String? addedLatestCid,
+    String? addedLatestName,
+  }) => Comic(
+    pw: pw ?? this.pw,
+    name: name ?? this.name,
+    cover: cover ?? this.cover,
+    author: author ?? this.author,
+    sourceId: sourceId ?? this.sourceId,
+    sourceName: sourceName ?? this.sourceName,
+    authorKeys: authorKeys ?? this.authorKeys,
+    popular: popular ?? this.popular,
+    brief: brief ?? this.brief,
+    status: status ?? this.status,
+    tags: tags ?? this.tags,
+    year: year ?? this.year,
+    latestChapterCid: latestChapterCid ?? this.latestChapterCid,
+    latestChapterName: latestChapterName ?? this.latestChapterName,
+    latestChapterCount: latestChapterCount ?? this.latestChapterCount,
+    seenChapters: seenChapters ?? this.seenChapters,
+    pendingLatestCid: pendingLatestCid ?? this.pendingLatestCid,
+    pendingLatestName: pendingLatestName ?? this.pendingLatestName,
+    pendingLatestCount: pendingLatestCount ?? this.pendingLatestCount,
+    addedLatestCid: addedLatestCid ?? this.addedLatestCid,
+    addedLatestName: addedLatestName ?? this.addedLatestName,
+  );
+
+  /// 记录「全部」最新话快照（内容不变时返回自身，避免无意义的书架写盘）。
+  /// 正常接受的新快照会清掉待确认回退。
+  Comic withLatestChapter({
+    required String cid,
+    required String chapterName,
+    int? chapterCount,
+  }) {
+    final count = chapterCount ?? latestChapterCount;
+    if (latestChapterCid == cid &&
+        latestChapterName == chapterName &&
+        latestChapterCount == count &&
+        !hasPendingRollback) {
       return this;
     }
-    return Comic(
-      pw: pw,
-      name: name,
-      cover: cover,
-      author: author,
-      sourceId: sourceId,
-      sourceName: sourceName,
-      authorKeys: authorKeys,
-      popular: popular,
-      brief: brief,
-      status: status,
-      tags: tags,
-      year: year,
+    return copyWith(
       latestChapterCid: cid,
       latestChapterName: chapterName,
-      addedLatestCid: addedLatestCid,
-      addedLatestName: addedLatestName,
+      latestChapterCount: count,
+      pendingLatestCid: '',
+      pendingLatestName: '',
+      pendingLatestCount: 0,
     );
   }
 
-  /// 记录加入书架时（或首次同步时）的最新话基准。
-  Comic withAddedLatest({required String cid, required String chapterName}) {
-    if (addedLatestCid == cid && addedLatestName == chapterName) return this;
-    return Comic(
-      pw: pw,
-      name: name,
-      cover: cover,
-      author: author,
-      sourceId: sourceId,
-      sourceName: sourceName,
-      authorKeys: authorKeys,
-      popular: popular,
-      brief: brief,
-      status: status,
-      tags: tags,
-      year: year,
-      latestChapterCid: latestChapterCid,
-      latestChapterName: latestChapterName,
-      addedLatestCid: cid,
-      addedLatestName: chapterName,
+  /// 把一话加入已见集合（新的在最前，去重，最多 [maxSeenChapters] 条）。
+  /// 已存在时返回自身。
+  Comic withSeenChapter(SeenChapter entry) {
+    if (entry.isEmpty) return this;
+    if (seenChapters.any(
+      (s) => s.matchesChapter(
+        sourceId: entry.sourceId,
+        cid: entry.cid,
+        name: entry.name,
+      ),
+    )) {
+      return this;
+    }
+    final next = <SeenChapter>[entry, ...seenChapters];
+    if (next.length > maxSeenChapters) {
+      next.removeRange(maxSeenChapters, next.length);
+    }
+    return copyWith(seenChapters: next);
+  }
+
+  /// 确认下架后清理已见集合：移除不在当前「全部」目录里的章节。
+  Comic withSeenPruned(List<Chapter> catalog) {
+    if (seenChapters.isEmpty || catalog.isEmpty) return this;
+    final kept = seenChapters
+        .where(
+          (s) => catalog.any(
+            (c) =>
+                s.matchesChapter(sourceId: sourceId, cid: c.cid, name: c.name),
+          ),
+        )
+        .toList(growable: false);
+    if (kept.length == seenChapters.length) return this;
+    return copyWith(seenChapters: kept);
+  }
+
+  /// 加入书架时重置：清空旧已见集合与待确认回退，以当前最新话作为基准。
+  Comic resetForShelf() {
+    var c = copyWith(
+      seenChapters: const [],
+      pendingLatestCid: '',
+      pendingLatestName: '',
+      pendingLatestCount: 0,
+      addedLatestCid: '',
+      addedLatestName: '',
     );
+    if (c.hasLatestChapter) {
+      c = c.withSeenChapter(
+        SeenChapter.fromChapter(
+          sourceId: c.sourceId,
+          cid: c.latestChapterCid,
+          name: c.latestChapterName,
+        ),
+      );
+    }
+    return c;
   }
 
   /// 把详情补充信息（状态 / 简介 / 标签）合并进当前快照；详情缺的字段沿用已有值。
   Comic withDetail(ComicDetail d) {
     if (d.isEmpty) return this;
-    return Comic(
-      pw: pw,
-      name: name,
-      cover: cover,
-      author: author,
-      sourceId: sourceId,
-      sourceName: sourceName,
-      authorKeys: authorKeys,
-      popular: popular,
+    return copyWith(
       brief: d.brief.isNotEmpty ? d.brief : brief,
       status: d.status.isNotEmpty ? normalizeStatusText(d.status) : status,
       tags: d.tags.isNotEmpty ? d.tags : tags,
-      year: year,
-      latestChapterCid: latestChapterCid,
-      latestChapterName: latestChapterName,
-      addedLatestCid: addedLatestCid,
-      addedLatestName: addedLatestName,
     );
   }
 
   /// 复制一份并绑定数据源（书架 / 浏览历史用）。
-  Comic withSource(String sourceId, {String sourceName = ''}) => Comic(
-    pw: pw,
-    name: name,
-    cover: cover,
-    author: author,
-    sourceId: sourceId,
-    sourceName: sourceName,
-    authorKeys: authorKeys,
-    popular: popular,
-    brief: brief,
-    status: status,
-    tags: tags,
-    year: year,
-    latestChapterCid: latestChapterCid,
-    latestChapterName: latestChapterName,
-    addedLatestCid: addedLatestCid,
-    addedLatestName: addedLatestName,
-  );
+  Comic withSource(String sourceId, {String sourceName = ''}) =>
+      copyWith(sourceId: sourceId, sourceName: sourceName);
 
   Map<String, dynamic> toJson() => {
     'pw': pw,
@@ -191,6 +316,11 @@ class Comic {
     'year': year,
     'latestChapterCid': latestChapterCid,
     'latestChapterName': latestChapterName,
+    'latestChapterCount': latestChapterCount,
+    'seen': seenChapters.map((e) => e.toJson()).toList(),
+    'pendingLatestCid': pendingLatestCid,
+    'pendingLatestName': pendingLatestName,
+    'pendingLatestCount': pendingLatestCount,
     'addedLatestCid': addedLatestCid,
     'addedLatestName': addedLatestName,
   };
@@ -217,6 +347,17 @@ class Comic {
     year: _asInt(o['year']),
     latestChapterCid: '${o['latestChapterCid'] ?? ''}',
     latestChapterName: '${o['latestChapterName'] ?? ''}',
+    latestChapterCount: _asInt(o['latestChapterCount']),
+    seenChapters: (o['seen'] is List)
+        ? (o['seen'] as List)
+              .whereType<Map>()
+              .map((e) => SeenChapter.fromJson(Map<String, dynamic>.from(e)))
+              .where((e) => !e.isEmpty)
+              .toList()
+        : const [],
+    pendingLatestCid: '${o['pendingLatestCid'] ?? ''}',
+    pendingLatestName: '${o['pendingLatestName'] ?? ''}',
+    pendingLatestCount: _asInt(o['pendingLatestCount']),
     addedLatestCid: '${o['addedLatestCid'] ?? ''}',
     addedLatestName: '${o['addedLatestName'] ?? ''}',
   );
@@ -337,6 +478,10 @@ class Bookmark {
   /// 创建时间（毫秒时间戳）。
   final int createdAt;
 
+  /// 打开时未找到对应章节（可能已下架 / 暂不可用），列表里置灰并标记。
+  /// 章节恢复可用后再次打开成功会自动清除。
+  final bool invalid;
+
   const Bookmark({
     required this.id,
     required this.name,
@@ -344,7 +489,26 @@ class Bookmark {
     required this.chapter,
     this.page = 0,
     this.createdAt = 0,
+    this.invalid = false,
   });
+
+  Bookmark copyWith({
+    String? id,
+    String? name,
+    Comic? comic,
+    Chapter? chapter,
+    int? page,
+    int? createdAt,
+    bool? invalid,
+  }) => Bookmark(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    comic: comic ?? this.comic,
+    chapter: chapter ?? this.chapter,
+    page: page ?? this.page,
+    createdAt: createdAt ?? this.createdAt,
+    invalid: invalid ?? this.invalid,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -353,6 +517,7 @@ class Bookmark {
     'chapter': chapter.toJson(),
     'page': page,
     'createdAt': createdAt,
+    'invalid': invalid,
   };
 
   static Bookmark? fromJson(dynamic raw) {
@@ -380,6 +545,7 @@ class Bookmark {
       chapter: chapter,
       page: page < 0 ? 0 : page,
       createdAt: _asInt(o['createdAt']),
+      invalid: o['invalid'] == true,
     );
   }
 }
