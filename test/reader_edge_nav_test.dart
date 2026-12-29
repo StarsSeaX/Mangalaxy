@@ -18,6 +18,10 @@ class _EdgeNavSource extends ComicSource {
     hosts: ['https://fake.test'],
   );
 
+  final int pageCount;
+  final bool withComments;
+  _EdgeNavSource({this.pageCount = 3, this.withComments = false});
+
   @override
   SourceConfig get config => _cfg;
 
@@ -53,9 +57,23 @@ class _EdgeNavSource extends ComicSource {
 
   @override
   Future<List<PageImage>> pages(Comic comic, Chapter chapter) async => [
-    for (var i = 0; i < 3; i++)
+    for (var i = 0; i < pageCount; i++)
       PageImage(index: i, url: 'https://fake.test/p$i.png'),
   ];
+
+  @override
+  Future<ChapterCommentFeed?> comments(
+    Comic comic,
+    Chapter chapter, {
+    int offset = 0,
+    int limit = 10,
+  }) async {
+    if (!withComments) return null;
+    return const ChapterCommentFeed(
+      total: 1,
+      comments: [ChapterComment(id: 'c1', message: '好看')],
+    );
+  }
 }
 
 const _comic = Comic(pw: 'c1', name: '测试漫画');
@@ -99,6 +117,10 @@ Future<void> _settleEdgeTimer(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// 分页模式当前实际停留的页（PageView 的真实页码，可能因越界被夹到末页）。
+double? _pageOf(WidgetTester tester) =>
+    tester.widget<PageView>(find.byType(PageView)).controller!.page;
+
 void main() {
   setUp(() {
     SourceRegistry.instance.resetForTest();
@@ -136,6 +158,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 3 话'), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-edge-next')), findsNothing);
+    expect(ctrl.offset, 0, reason: '新话应从长条顶部开始');
     final slider = find.byKey(const ValueKey('reader-page-slider'));
     expect(tester.widget<Slider>(slider).value.round(), 0);
   });
@@ -156,6 +179,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 1 / 3 话'), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-edge-prev')), findsNothing);
+    final ctrl = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    expect(ctrl.offset, 0, reason: '上一话应从长条顶部开始');
   });
 
   testWidgets('长条模式：卡片停 3 秒自动收起，反向滚动立即收起', (tester) async {
@@ -225,6 +252,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 3 / 3 话'), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-edge-next')), findsNothing);
+    expect(_pageOf(tester), 0, reason: '新话应从第一页开始，而不是停在上/下一话之前所在的页');
+    final slider = find.byKey(const ValueKey('reader-page-slider'));
+    expect(tester.widget<Slider>(slider).value.round(), 0);
   });
 
   testWidgets('分页模式：第一页往回翻显示上一话，点击回到上一话', (tester) async {
@@ -241,6 +271,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('reader-edge-prev')));
     await tester.pumpAndSettle();
     expect(find.text('第 1 / 3 话'), findsOneWidget);
+    expect(_pageOf(tester), 0, reason: '上一话应从第一页开始');
   });
 
   testWidgets('分页模式（右→左）：越界方向跟随阅读方向镜像', (tester) async {
@@ -265,5 +296,80 @@ void main() {
     expect(find.byKey(const ValueKey('reader-edge-next')), findsOneWidget);
     expect(find.text('第2话'), findsOneWidget);
     await _settleEdgeTimer(tester);
+  });
+
+  testWidgets('回归：分页模式带评论时，在评论页点下一话卡片从新话第一页开始', (tester) async {
+    SourceRegistry.instance.setTestSource(
+      _EdgeNavSource(pageCount: 21, withComments: true),
+    );
+    await _pumpReader(
+      tester,
+      direction: ReaderReadingDirection.leftToRight,
+      chapterIndex: 1,
+      startPage: 20,
+    );
+    // 翻到评论尾页（旧代码会把页码停在 21，切章后沿用导致落到新话最后一页）
+    await tester.drag(find.byType(PageView), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('读者评论'), findsOneWidget);
+    expect(_pageOf(tester), 21);
+
+    // 评论页继续左滑越界，出现下一话卡片
+    await tester.drag(find.byType(PageView), const Offset(-160, 0));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('reader-edge-next')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('reader-edge-next')));
+    await tester.pumpAndSettle();
+    expect(find.text('第 3 / 3 话'), findsOneWidget);
+    expect(_pageOf(tester), 0, reason: '新话应从第一页开始');
+    final slider = find.byKey(const ValueKey('reader-page-slider'));
+    expect(tester.widget<Slider>(slider).value.round(), 0);
+  });
+
+  testWidgets('回归：右→左分页带评论时，在评论页点下一话卡片同样从第一页开始', (tester) async {
+    SourceRegistry.instance.setTestSource(
+      _EdgeNavSource(pageCount: 21, withComments: true),
+    );
+    await _pumpReader(
+      tester,
+      direction: ReaderReadingDirection.rightToLeft,
+      chapterIndex: 1,
+      startPage: 20,
+    );
+    // 右→左：向右拖进入评论尾页，再继续向右拖越界
+    await tester.drag(find.byType(PageView), const Offset(300, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('读者评论'), findsOneWidget);
+    expect(_pageOf(tester), 21);
+
+    await tester.drag(find.byType(PageView), const Offset(160, 0));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('reader-edge-next')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('reader-edge-next')));
+    await tester.pumpAndSettle();
+    expect(find.text('第 3 / 3 话'), findsOneWidget);
+    expect(_pageOf(tester), 0, reason: '新话应从第一页开始');
+  });
+
+  testWidgets('回归：分页模式底部栏「上一话 / 下一话」按钮切章也从第一页开始', (tester) async {
+    await _pumpReader(
+      tester,
+      direction: ReaderReadingDirection.leftToRight,
+      chapterIndex: 1,
+      startPage: 2,
+    );
+    // 停在最后一页直接点底部栏「下一话」
+    await tester.tap(find.byTooltip('下一话'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 3 / 3 话'), findsOneWidget);
+    expect(_pageOf(tester), 0, reason: '下一话应从第一页开始');
+
+    // 同样：停在非第一页点底部栏「上一话」
+    await tester.tap(find.byTooltip('上一话'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 2 / 3 话'), findsOneWidget);
+    expect(_pageOf(tester), 0, reason: '上一话应从第一页开始');
   });
 }

@@ -1484,6 +1484,10 @@ class _ReaderPageState extends State<ReaderPage>
     _pageController ??= PageController(initialPage: _current);
     return _zoomable(
       PageView.builder(
+        // 切换章节（含快速加载、没有中间 loading 帧）时强制重建分页视图：
+        // 否则新的 PageController.initialPage 会被复用的 Scrollable 旧滚动位置忽略，
+        // 新话会停在上/下一话之前的页码（甚至被夹到最后一页或评论尾页）。
+        key: ValueKey('reader-pager-$_loadSeq'),
         controller: _pageController,
         reverse: p.readingDirection == ReaderReadingDirection.rightToLeft,
         physics: _zoomLocked ? const NeverScrollableScrollPhysics() : null,
