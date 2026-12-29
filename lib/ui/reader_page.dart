@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -48,7 +49,8 @@ class ReaderPage extends StatefulWidget {
   State<ReaderPage> createState() => _ReaderPageState();
 }
 
-class _ReaderPageState extends State<ReaderPage> {
+class _ReaderPageState extends State<ReaderPage>
+    with SingleTickerProviderStateMixin {
   /// 来自书架 / 浏览历史时按记录的来源源加载；旧数据（无来源）跟当前源。
   late final ComicSource? _src = _resolveSource();
   ComicSource? _resolveSource() {
@@ -107,6 +109,27 @@ class _ReaderPageState extends State<ReaderPage> {
   /// 缩放中或捏合中：锁定底层翻页 / 滚动，改由缩放层处理拖动。
   bool get _zoomLocked => _isZoomed || _pinching;
 
+  // ------------------------------------------------------------------ 边界翻话提示
+  // 长条滚到最底 / 最顶或分页翻到最后一页 / 第一页后继续拖动时，从对应边缘
+  // 露出「下一话 / 上一话」卡片；没有相邻话时只弹一条轻提示。
+  /// 触发卡片展开需要的累计越界拖动距离（逻辑像素）。
+  static const double _edgePullThreshold = 56.0;
+
+  /// 卡片完全露出时的位移距离（用于滑入 / 滑出动画）。
+  static const double _edgeSlideExtent = 56.0;
+
+  late final AnimationController _edgeAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+
+  /// 0 无，-1 顶部（上一话），1 底部（下一话）。
+  int _edgeSide = 0;
+  bool _edgeShown = false;
+  bool _edgeDragActive = false;
+  double _edgePull = 0;
+  Timer? _edgeHideTimer;
+
   ReaderPrefs? _applied;
   Timer? _autoTimer;
   Timer? _tickTimer;
@@ -135,6 +158,8 @@ class _ReaderPageState extends State<ReaderPage> {
     ReaderPlatform.setVolumeKeysEnabled(false);
     _autoTimer?.cancel();
     _tickTimer?.cancel();
+    _edgeHideTimer?.cancel();
+    _edgeAnim.dispose();
     _scrollController.removeListener(_onVerticalScroll);
     _scrollController.dispose();
     _pageController?.dispose();
@@ -169,6 +194,7 @@ class _ReaderPageState extends State<ReaderPage> {
     final directionChanged = old.readingDirection != p.readingDirection;
     _applyPlatformPrefs(p);
     if (directionChanged) {
+      _resetEdge();
       _resetZoom();
       setState(() {
         _resetPager();
@@ -451,6 +477,141 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
+  // ------------------------------------------------------------------ 边界翻话提示
+
+  /// 边界方向对应的相邻话；目录未知或已经到头时返回 null。
+  Chapter? _edgeTargetChapter(int side) {
+    if (side == 0 || _chapters.isEmpty) return null;
+    final idx = _chapterIndex + (side > 0 ? 1 : -1);
+    if (idx < 0 || idx >= _chapters.length) return null;
+    return _chapters[idx];
+  }
+
+  String _edgeHintText(int side) => side > 0 ? '已是最后一话' : '已是第一话';
+
+  /// 监听阅读区的滚动通知：累计越界拖动决定是否露出边界卡片。
+  /// 嵌套滚动（章末评论区等）depth > 0，不参与触发。
+  bool _onReaderScroll(ScrollNotification n) {
+    if (n.depth != 0 || _loading || _pages.isEmpty || _zoomLocked) return false;
+    if (n is ScrollStartNotification) {
+      if (n.dragDetails != null) {
+        _edgeHideTimer?.cancel();
+        _edgeDragActive = true;
+        if (!_edgeShown) _edgePull = 0;
+      }
+      return false;
+    }
+    if (n is OverscrollNotification) {
+      // Clamping 物理：到边界后继续拖，pixels 不变，越界量在 overscroll 里。
+      if (n.dragDetails != null && n.overscroll != 0) {
+        _accumulateEdge(
+          n.overscroll < 0 ? -1 : 1,
+          n.overscroll.abs(),
+          replace: false,
+        );
+      }
+      return false;
+    }
+    if (n is ScrollUpdateNotification) {
+      if (n.dragDetails != null) {
+        final m = n.metrics;
+        // Bouncing 物理：越界时 pixels 会冲过 min / max，直接按越界量算。
+        final overshoot = m.pixels > m.maxScrollExtent
+            ? m.pixels - m.maxScrollExtent
+            : (m.pixels < m.minScrollExtent
+                  ? -(m.minScrollExtent - m.pixels)
+                  : 0.0);
+        if (overshoot != 0) {
+          _accumulateEdge(
+            overshoot < 0 ? -1 : 1,
+            overshoot.abs(),
+            replace: true,
+          );
+        } else if (_edgeShown || _edgeAnim.value > 0) {
+          // 往反方向正常滚动：收起卡片。
+          _dismissEdge();
+        }
+      }
+      return false;
+    }
+    if (n is UserScrollNotification) {
+      if (n.direction == ScrollDirection.idle) _finishEdgeDrag();
+    } else if (n is ScrollEndNotification) {
+      _finishEdgeDrag();
+    }
+    return false;
+  }
+
+  void _accumulateEdge(int side, double amount, {required bool replace}) {
+    _edgeHideTimer?.cancel();
+    _edgeHideTimer = null;
+    _edgeDragActive = true;
+    if (_edgeShown) return;
+    final sideChanged = _edgeSide != side;
+    if (sideChanged) {
+      _edgeSide = side;
+      _edgePull = 0;
+    }
+    _edgePull = replace
+        ? (amount > _edgePull ? amount : _edgePull)
+        : _edgePull + amount;
+    final t = (_edgePull / _edgePullThreshold).clamp(0.0, 1.0);
+    if (t >= 1) {
+      _edgeShown = true;
+      _edgeAnim.value = 1;
+      if (mounted) setState(() {});
+    } else {
+      _edgeAnim.value = t;
+      if (sideChanged && mounted) setState(() {});
+    }
+  }
+
+  /// 松手：超过阈值则停住卡片并定时收起，否则缩回。
+  void _finishEdgeDrag() {
+    if (!_edgeDragActive) return;
+    _edgeDragActive = false;
+    if (_edgeAnim.value >= 1 - 0.001) {
+      _edgeShown = true;
+      _edgeAnim.value = 1;
+      final hint = _edgeTargetChapter(_edgeSide) == null;
+      _edgeHideTimer = Timer(
+        hint ? const Duration(seconds: 2) : const Duration(seconds: 3),
+        _dismissEdge,
+      );
+      if (mounted) setState(() {});
+    } else {
+      _dismissEdge();
+    }
+  }
+
+  /// 收起边界卡片 / 轻提示。
+  void _dismissEdge() {
+    _edgeHideTimer?.cancel();
+    _edgeHideTimer = null;
+    _edgeDragActive = false;
+    if (!_edgeShown && _edgeAnim.value <= 0) return;
+    _edgeShown = false;
+    _edgePull = 0;
+    if (mounted) setState(() {});
+    _edgeAnim.animateTo(
+      0,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  /// 立即清空边界提示状态（打开新话、切换阅读方向等）。
+  void _resetEdge() {
+    _edgeHideTimer?.cancel();
+    _edgeHideTimer = null;
+    _edgeDragActive = false;
+    _edgeShown = false;
+    _edgeSide = 0;
+    _edgePull = 0;
+    _edgeAnim.stop();
+    _edgeAnim.value = 0;
+  }
+
   /// 加载本章评论。源不提供评论（null）、没有评论或失败时都不追加评论尾页。
   Future<void> _loadComments(int seq) async {
     final src = _src;
@@ -558,6 +719,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _openChapter(int idx) {
     if (idx < 0 || idx >= _chapters.length) return;
+    _resetEdge();
     _resetZoom();
     setState(() {
       _chapterIndex = idx;
@@ -746,6 +908,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _handleTap(TapUpDetails d, ReaderPrefs p) {
     if (_loading || _error.isNotEmpty || _zoomLocked) return;
+    if (_edgeShown || _edgeAnim.value > 0) _dismissEdge();
     final width = MediaQuery.sizeOf(context).width;
     final x = d.localPosition.dx;
     // 屏幕中心 40% 区域：打开阅读设置面板
@@ -771,6 +934,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _openSettings() {
     if (!mounted) return;
+    _resetEdge();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1070,7 +1234,12 @@ class _ReaderPageState extends State<ReaderPage> {
           backgroundColor: _bg,
           body: Stack(
             children: [
-              Positioned.fill(child: _body(p)),
+              Positioned.fill(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onReaderScroll,
+                  child: _body(p),
+                ),
+              ),
               if (_hudVisible(p))
                 Positioned(
                   left: 0,
@@ -1082,12 +1251,132 @@ class _ReaderPageState extends State<ReaderPage> {
                 Positioned(top: 0, left: 0, right: 0, child: _topBar()),
               if (_chrome)
                 Positioned(bottom: 0, left: 0, right: 0, child: _bottomBar(p)),
+              if (_edgeSide != 0) _edgeOverlay(),
             ],
           ),
         );
       },
     );
   }
+
+  /// 边界翻话提示层：从顶部 / 底部滑出一个可点击的「前往上一话 / 下一话」卡片；
+  /// 没有相邻话时只显示一条轻提示。
+  Widget _edgeOverlay() {
+    final side = _edgeSide;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final topOffset = (_chrome ? topInset + 72 : topInset) + 10;
+    final bottomOffset = (_chrome ? bottomInset + 106 : bottomInset) + 12;
+    final target = _edgeTargetChapter(side);
+    final Widget content;
+    if (target != null) {
+      content = _edgeCard(side, target);
+    } else if (_chapters.isNotEmpty) {
+      content = _edgeHintPill(_edgeHintText(side));
+    } else {
+      content = const SizedBox.shrink();
+    }
+    return Positioned(
+      left: 16,
+      right: 16,
+      top: side < 0 ? topOffset : null,
+      bottom: side > 0 ? bottomOffset : null,
+      child: AnimatedBuilder(
+        animation: _edgeAnim,
+        builder: (context, child) {
+          final t = _edgeAnim.value.clamp(0.0, 1.0);
+          if (t <= 0.001) return const SizedBox.shrink();
+          final dy = (1 - t) * _edgeSlideExtent * (side > 0 ? 1 : -1);
+          return IgnorePointer(
+            ignoring: !_edgeShown,
+            child: Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(0, dy),
+                child: Center(child: child),
+              ),
+            ),
+          );
+        },
+        child: content,
+      ),
+    );
+  }
+
+  Widget _edgeCard(int side, Chapter target) {
+    final isNext = side > 0;
+    final icon = Icon(
+      isNext ? Icons.skip_next_rounded : Icons.skip_previous_rounded,
+      color: Colors.white,
+      size: 22,
+    );
+    return Material(
+      color: const Color(0xEE12161D),
+      elevation: 6,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey(isNext ? 'reader-edge-next' : 'reader-edge-prev'),
+        onTap: () => _openChapter(_chapterIndex + (isNext ? 1 : -1)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 280),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!isNext) ...[icon, const SizedBox(width: 10)],
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isNext ? '前往下一话' : '前往上一话',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        target.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (isNext) ...[const SizedBox(width: 10), icon],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _edgeHintPill(String text) => Container(
+    key: const ValueKey('reader-edge-hint'),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    decoration: BoxDecoration(
+      color: const Color(0xCC000000),
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  );
 
   Widget _body(ReaderPrefs p) {
     if (_loading) {
